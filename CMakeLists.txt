@@ -213,6 +213,21 @@ if(APPLE)
                 macos.suspicious_executable_region
                 PROPERTIES LABELS "macos;integration" TIMEOUT 30
             )
+            add_test(
+                NAME macos.demo_end_to_end
+                COMMAND
+                    ${Python3_EXECUTABLE}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tools/demo.py"
+                    --collector $<TARGET_FILE:anticheat>
+            )
+            set_tests_properties(
+                macos.demo_end_to_end
+                PROPERTIES
+                    LABELS "integration;demo"
+                    TIMEOUT 60
+                    ENVIRONMENT
+                        "PYTHONDONTWRITEBYTECODE=1;PYTHONWARNINGS=error::ResourceWarning"
+            )
         endif()
     endif()
 
@@ -262,6 +277,21 @@ if(UNIX AND NOT APPLE)
             set_tests_properties(
                 linux.process_vm_audit
                 PROPERTIES LABELS "linux;integration;audit" TIMEOUT 30
+            )
+            add_test(
+                NAME linux.demo_end_to_end
+                COMMAND
+                    ${Python3_EXECUTABLE}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tools/demo.py"
+                    --collector $<TARGET_FILE:anticheat>
+            )
+            set_tests_properties(
+                linux.demo_end_to_end
+                PROPERTIES
+                    LABELS "integration;demo"
+                    TIMEOUT 60
+                    ENVIRONMENT
+                        "PYTHONDONTWRITEBYTECODE=1;PYTHONWARNINGS=error::ResourceWarning"
             )
         endif()
         set_tests_properties(

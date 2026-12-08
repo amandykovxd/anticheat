@@ -31,6 +31,54 @@ tamper-evident JSONL stream.
 The components produce telemetry only. They do not terminate processes,
 modify target memory, block image loads, or issue enforcement decisions.
 
+Why this project: it is an MIT-licensed, telemetry-only integrity sensor whose
+output is a verifiable hash-chained log for integrator-owned correlation, and
+whose evasion limits are documented in
+[`docs/adversarial-analysis.md`](docs/adversarial-analysis.md).
+
+## Try it in 5 minutes
+
+No Windows machine is required. On macOS or Linux with a C11 compiler,
+CMake 3.24+, and Python 3, build the collector and run the end-to-end demo:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+python3 tools/demo.py --collector build/anticheat
+```
+
+[`tools/demo.py`](tools/demo.py) generates random endpoint and operator
+tokens, starts `tools/reference_receiver.py` on `127.0.0.1` over plaintext
+HTTP (`--allow-insecure-http`, for this local demonstration only; deployments
+use TLS), starts the harmless suspicious fixture (an anonymous executable
+mapping that is never executed), scans it with the collector for three
+seconds, delivers the log with `tools/telemetry_shipper.py --once`, checks the
+chain with `tools/verify_log.py`, and confirms that the receiver's chain anchor
+matches the local log head. All child processes and temporary files are
+removed on exit; `--keep` retains the log, spool, and receiver database.
+Output from a macOS run:
+
+```text
+==> starting reference receiver with fresh endpoint and operator tokens
+==> starting harmless suspicious fixture (anonymous executable mapping, never executed)
+==> scanning fixture pid 9781 for 3 s
+==> shipping the log to the receiver
+==> verifying the hash chain offline
+
+Summary
+  events logged      10 (medium=3, info=7)
+  suspicious finding medium executable_region_anomaly pid=9781 address=0x00000001031cc000 anonymous=True (3 scan(s))
+  shipped            10 records in 1 batch(es), pending=0
+  receiver session   5da966d84b1ac0fd66003514bb11b743 state=active last_event_seq=10 heartbeat_seq=1
+  anchor             chain_head 8610d643d79178a0... matches local log
+  operator route     endpoint token refused (403); operator token sees 0 correlation decision(s)
+  integrity: OK
+  completed in 3.4 s
+```
+
+On Linux the finding is `linux_suspicious_executable_mapping`. The demo is
+also registered as a CTest case (label `demo`), so `ctest -L demo` runs it.
+
 ## System architecture
 
 ```text
@@ -143,12 +191,12 @@ are additionally tested with AddressSanitizer and UndefinedBehaviorSanitizer.
 Windows builds register 76 independent CTest cases: 32 portable algorithms,
 37 Windows collector/core behaviors, 3 CLI contracts, and the transport,
 manifest-signing, log-verifier, and watchdog suites.
-macOS builds register 41 cases: 32 portable cases, 3 CLI contracts, one live
-self-scan, one suspicious-region integration test, and the transport,
-manifest-signing, log-verifier, and watchdog suites.
-Linux builds register 41 cases: 32 portable cases, 3 Linux collector
-contracts, one suspicious-mapping test, one process-audit test, and the
-transport, manifest-signing, log-verifier, and watchdog suites.
+macOS builds register 42 cases: 32 portable cases, 3 CLI contracts, one live
+self-scan, one suspicious-region integration test, the end-to-end demo, and
+the transport, manifest-signing, log-verifier, and watchdog suites.
+Linux builds register 42 cases: 32 portable cases, 3 Linux collector
+contracts, one suspicious-mapping test, one process-audit test, the end-to-end
+demo, and the transport, manifest-signing, log-verifier, and watchdog suites.
 The transport CTest entry contains
 75 protocol, attestation, manifest-ledger, correlation, persistence,
 file-identity, tamper, authentication, rotation, and backpressure
