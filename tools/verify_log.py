@@ -31,6 +31,7 @@ from typing import Iterable, Sequence
 
 CHAIN_MARKER = b',"chain":"'
 CHAIN_HEX_LENGTH = 64
+HEX_DIGITS = frozenset(b"0123456789abcdef")
 SEGMENT_EVENT = "log_segment_opened"
 
 
@@ -58,9 +59,20 @@ def _split_line(raw: bytes) -> tuple[bytes, str]:
     if len(suffix) != CHAIN_HEX_LENGTH + 2 or not suffix.endswith(b'"}'):
         raise ValueError("malformed chain suffix")
 
-    chain = suffix[:CHAIN_HEX_LENGTH].decode("ascii")
-    int(chain, 16)  # raises ValueError when the digest is not hexadecimal
-    return body, chain
+    digest = suffix[:CHAIN_HEX_LENGTH]
+    # int(..., 16) would also accept "0x", "_", signs and uppercase digits.
+    if not HEX_DIGITS.issuperset(digest):
+        raise ValueError("chain value is not lowercase hexadecimal")
+    return body, digest.decode("ascii")
+
+
+def _label(value: object, missing: str = "<missing>") -> str:
+    """Return a hashable counter key for a field of an untrusted record."""
+    if value is None:
+        return missing
+    if isinstance(value, str):
+        return value
+    return "<invalid>"
 
 
 def verify_streams(streams: Iterable[tuple[str, bytes]]) -> Report:
@@ -87,25 +99,30 @@ def verify_streams(streams: Iterable[tuple[str, bytes]]) -> Report:
             except (UnicodeDecodeError, json.JSONDecodeError) as error:
                 report.problems.append(f"{location}: not valid JSON ({error})")
                 continue
+            if not isinstance(document, dict):
+                report.problems.append(f"{location}: record is not a JSON object")
+                continue
 
-            event = document.get("event", "<missing>")
+            event = _label(document.get("event"))
             report.events[event] = report.events.get(event, 0) + 1
-            severity = document.get("severity", "<missing>")
+            severity = _label(document.get("severity"))
             report.severities[severity] = report.severities.get(severity, 0) + 1
 
             sequence = document.get("seq")
-            if not isinstance(sequence, int):
+            if isinstance(sequence, bool) or not isinstance(sequence, int):
+                sequence = None
                 report.problems.append(f"{location}: missing numeric seq")
             elif expected_sequence is not None and sequence != expected_sequence:
                 report.problems.append(
                     f"{location}: seq gap, expected {expected_sequence} got {sequence}"
                 )
                 expected_sequence = sequence
-            if isinstance(sequence, int):
+            if sequence is not None:
                 expected_sequence = sequence + 1
 
             if event == SEGMENT_EVENT:
-                seed = document.get("details", {}).get("chain_seed")
+                details = document.get("details")
+                seed = details.get("chain_seed") if isinstance(details, dict) else None
                 if isinstance(seed, str):
                     report.segments += 1
                     try:

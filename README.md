@@ -708,6 +708,7 @@ tests/
   test_transport.py               remote anchoring and spool tests
   test_manifest_tool.py           manifest signing format and CLI tests
   test_watchdog.py                watchdog identity, restart, and terminal-state tests
+  test_verify_log.py              log-chain verifier robustness tests
   test_linux_suspicious_fixture.py Linux suspicious-mapping integration test
   test_linux_audit_fixture.py     Linux process_vm_readv/writev audit test
   test_macos_suspicious_fixture.py macOS anonymous executable-region test
