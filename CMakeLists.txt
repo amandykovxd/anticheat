@@ -36,6 +36,7 @@ if(BUILD_TESTING)
         sha256_vectors
         sha256_streaming
         json_escaping
+        json_escaping_utf8
         fnv1a
         range_index
         range_index_merges_overlaps

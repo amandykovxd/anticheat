@@ -128,7 +128,8 @@ static bool ac_read_file_bounded(
     if (!GetFileSizeEx(file, &size) ||
         !ac_file_identity_from_handle(file, &before) ||
         size.QuadPart <= 0 ||
-        (uint64_t)size.QuadPart > limit) {
+        (uint64_t)size.QuadPart > limit ||
+        (uint64_t)size.QuadPart > (uint64_t)SIZE_MAX) {
         CloseHandle(file);
         return false;
     }
@@ -928,6 +929,8 @@ static void ac_integrity_report_section_block(
     char expected_bytes[AC_INTEGRITY_HEX_PREVIEW * 2u + 1u];
     char observed_bytes[AC_INTEGRITY_HEX_PREVIEW * 2u + 1u];
     char extra[768];
+    /* Section names are raw header bytes chosen by the module author. */
+    char section_name[(AC_PE_SECTION_NAME_SIZE - 1u) * 6u + 1u];
     uint8_t expected_block[AC_INTEGRITY_BLOCK_SIZE];
     uint32_t diff_offset = 0;
     uint32_t preview;
@@ -935,6 +938,7 @@ static void ac_integrity_report_section_block(
 
     ac_sha256_to_hex(expected_hash, expected_hash_hex);
     ac_sha256_to_hex(observed_hash, observed_hash_hex);
+    (void)ac_json_escape(section->name, section_name, sizeof(section_name));
 
     located = ac_integrity_locate_difference(
         context,
@@ -967,7 +971,7 @@ static void ac_integrity_report_section_block(
             "\"observed_sha256\":\"%s\",\"expected_bytes\":\"%s\","
             "\"observed_bytes\":\"%s\","
             "\"reason\":\"executable_section_modified\",",
-            section->name,
+            section_name,
             section->rva + block_offset,
             block_length,
             section->rva + block_offset + diff_offset,
@@ -983,7 +987,7 @@ static void ac_integrity_report_section_block(
             "\"modified_rva\":null,\"expected_sha256\":\"%s\","
             "\"observed_sha256\":\"%s\","
             "\"reason\":\"executable_section_modified\",",
-            section->name,
+            section_name,
             section->rva + block_offset,
             block_length,
             expected_hash_hex,
