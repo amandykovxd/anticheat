@@ -1298,13 +1298,25 @@ static char *ac_test_read_file(const char *path, size_t *length_out)
             buffer = grown;
             capacity += 65536u;
         }
-        received = fread(buffer + length, 1u, capacity - length, file);
-        if (received == 0) {
-            break;
+        {
+            const size_t requested = capacity - length;
+
+            received = fread(buffer + length, 1u, requested, file);
+            if (received > requested) {
+                received = requested;
+            }
+            length += received;
+            /* A short read means end of file or an error: never read again. */
+            if (received < requested) {
+                break;
+            }
         }
-        length += received;
     }
     (void)fclose(file);
+    if (buffer == NULL || length > capacity) {
+        free(buffer);
+        return NULL;
+    }
     buffer[length] = '\0';
     *length_out = length;
     return buffer;

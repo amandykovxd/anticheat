@@ -229,14 +229,15 @@ static void ac_logger_emit(
     (void)snprintf(
         timestamp,
         sizeof(timestamp),
-        "%04d-%02d-%02dT%02d:%02d:%02d.%03ldZ",
-        utc.tm_year + 1900,
-        utc.tm_mon + 1,
-        utc.tm_mday,
-        utc.tm_hour,
-        utc.tm_min,
-        utc.tm_sec,
-        now.tv_nsec / 1000000L);
+        "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ",
+        /* Bounded so the compiler can prove the 24-character format fits. */
+        (unsigned int)(utc.tm_year + 1900) % 10000u,
+        (unsigned int)(utc.tm_mon + 1) % 100u,
+        (unsigned int)utc.tm_mday % 100u,
+        (unsigned int)utc.tm_hour % 100u,
+        (unsigned int)utc.tm_min % 100u,
+        (unsigned int)utc.tm_sec % 100u,
+        (unsigned int)(now.tv_nsec / 1000000L) % 1000u);
     ac_jsonl_logger_emit(logger, timestamp, severity, event, (long)pid, details);
 }
 
