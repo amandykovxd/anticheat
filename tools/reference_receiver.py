@@ -12,7 +12,9 @@ import re
 import secrets
 import sqlite3
 import ssl
+import socket
 import sys
+import threading
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -37,6 +39,12 @@ from correlation_rules import CorrelationEngine, CorrelationError
 
 
 MAX_REQUEST_BYTES = 8 * 1024 * 1024
+# An unauthenticated request body is drained only up to this size, so that the
+# client still reads the 401; anything larger closes the connection unread.
+MAX_UNAUTHENTICATED_DRAIN_BYTES = 64 * 1024
+DEFAULT_REQUEST_TIMEOUT_SECONDS = 15.0
+DEFAULT_CONNECTION_LIFETIME_SECONDS = 120.0
+DEFAULT_MAX_CONNECTIONS = 64
 MAX_BATCH_RECORDS = 512
 SESSION_PATH = re.compile(r"^/v1/sessions/([0-9a-f]{32})$")
 BATCH_PATH = re.compile(r"^/v1/sessions/([0-9a-f]{32})/batches$")
@@ -1304,7 +1312,32 @@ class ReceiverStore:
             return CorrelationEngine.decisions(connection, session_id)
 
 
+class _ClientTooSlow(Exception):
+    """A client did not deliver its request within the per-request deadline."""
+
+
+def _abort_socket(holder: list[socket.socket]) -> None:
+    """Unblock any thread waiting on the connection when its lifetime ends."""
+    try:
+        holder[0].shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
 class ReceiverHttpServer(ThreadingHTTPServer):
+    """Threaded receiver that bounds what any one client can hold.
+
+    - TLS handshakes run in the connection's worker thread with a timeout,
+      never inside accept(), so a client that stalls its handshake cannot
+      stop the server from accepting other connections.
+    - Every socket operation has a timeout, every request body has an overall
+      deadline, and every connection has a maximum lifetime.
+    - At most ``max_connections`` connections are served at once. Further
+      connections are closed on the accept thread without blocking it.
+    - Endpoint telemetry routes and operator routes (rules, decisions,
+      feedback) use separate bearer credentials.
+    """
+
     daemon_threads = True
 
     def __init__(
@@ -1312,14 +1345,92 @@ class ReceiverHttpServer(ThreadingHTTPServer):
         address: tuple[str, int],
         store: ReceiverStore,
         bearer_token: str,
+        *,
+        operator_token: str | None = None,
+        ssl_context: ssl.SSLContext | None = None,
+        request_timeout: float = DEFAULT_REQUEST_TIMEOUT_SECONDS,
+        connection_lifetime: float = DEFAULT_CONNECTION_LIFETIME_SECONDS,
+        max_connections: int = DEFAULT_MAX_CONNECTIONS,
     ) -> None:
-        super().__init__(address, ReceiverRequestHandler)
+        if operator_token is not None and hmac.compare_digest(
+            operator_token.encode(), bearer_token.encode()
+        ):
+            raise ValueError("the operator token must differ from the endpoint token")
+        if request_timeout <= 0 or connection_lifetime <= 0 or max_connections < 1:
+            raise ValueError("timeouts and the connection limit must be positive")
         self.store = store
         self.bearer_token = bearer_token
+        self.operator_token = operator_token
+        self.ssl_context = ssl_context
+        self.request_timeout = request_timeout
+        self.connection_lifetime = connection_lifetime
+        self.max_connections = max_connections
+        self._connection_slots = threading.BoundedSemaphore(max_connections)
+        self._counter_lock = threading.Lock()
+        self.rejected_connections = 0
+        self.handshake_failures = 0
+        super().__init__(address, ReceiverRequestHandler)
+
+    def _count(self, name: str) -> None:
+        with self._counter_lock:
+            setattr(self, name, getattr(self, name) + 1)
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # A client that disconnects, or whose connection reached its lifetime,
+        # is routine for an Internet-facing receiver: log it without a trace.
+        error = sys.exc_info()[1]
+        if isinstance(error, (ConnectionError, TimeoutError)):
+            sys.stderr.write(f"{client_address[0]} - connection ended: {error}\n")
+            return
+        super().handle_error(request, client_address)
 
     def service_actions(self) -> None:
         """Expire missed heartbeat deadlines on every server poll cycle."""
         self.store.expire_sessions()
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        # Runs on the accept thread: it must never block on a client.
+        if not self._connection_slots.acquire(blocking=False):
+            self._count("rejected_connections")
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._connection_slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._connection_slots.release()
+
+    def finish_request(self, request: Any, client_address: Any) -> None:
+        request.settimeout(self.request_timeout)
+        holder: list[socket.socket] = [request]
+        timer = threading.Timer(self.connection_lifetime, _abort_socket, (holder,))
+        timer.daemon = True
+        timer.start()
+        connection = request
+        try:
+            if self.ssl_context is not None:
+                try:
+                    connection = self.ssl_context.wrap_socket(
+                        request, server_side=True
+                    )
+                except (ssl.SSLError, OSError) as error:
+                    self._count("handshake_failures")
+                    sys.stderr.write(
+                        f"{client_address[0]} - TLS handshake failed: {error}\n"
+                    )
+                    return
+                holder[0] = connection
+            self.RequestHandlerClass(connection, client_address, self)
+        finally:
+            timer.cancel()
+            if connection is not request:
+                connection.close()
 
 
 class ReceiverRequestHandler(BaseHTTPRequestHandler):
@@ -1354,27 +1465,71 @@ class ReceiverRequestHandler(BaseHTTPRequestHandler):
             },
         )
 
-    def _authenticated(self) -> bool:
-        expected = f"Bearer {self.server.bearer_token}"
+    def _supplied_token_matches(self, token: str | None) -> bool:
+        if token is None:
+            return False
         supplied = self.headers.get("Authorization", "")
-        return hmac.compare_digest(supplied.encode(), expected.encode())
+        return hmac.compare_digest(supplied.encode(), f"Bearer {token}".encode())
 
-    def _require_authentication(self) -> bool:
-        if self._authenticated():
+    def _require_authentication(self, operator: bool = False) -> bool:
+        """Authorize the request for an endpoint route or an operator route.
+
+        The endpoint token, which every shipper holds, never authorizes an
+        operator route, and the operator token never authorizes telemetry.
+        """
+        required = self.server.operator_token if operator else self.server.bearer_token
+        if self._supplied_token_matches(required):
             return True
+        if operator and self.server.operator_token is None:
+            status = HTTPStatus.FORBIDDEN
+            code = "operator_access_disabled"
+            message = "no operator credential is configured"
+        elif operator and self._supplied_token_matches(self.server.bearer_token):
+            status = HTTPStatus.FORBIDDEN
+            code = "operator_credential_required"
+            message = "this route requires the operator credential"
+        else:
+            status = HTTPStatus.UNAUTHORIZED
+            code = "authentication_required"
+            message = "invalid token"
+        self._discard_unauthenticated_body()
+        self._write_json(status, {"error": {"code": code, "message": message}})
+        return False
+
+    def _discard_unauthenticated_body(self) -> None:
+        """Drain a small body so the client can read the error, else close."""
+        self.close_connection = True
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
-            length = -1
-        if 0 < length <= MAX_REQUEST_BYTES:
-            self.rfile.read(length)
-        elif length != 0:
-            self.close_connection = True
-        self._write_json(
-            HTTPStatus.UNAUTHORIZED,
-            {"error": {"code": "authentication_required", "message": "invalid token"}},
-        )
-        return False
+            return
+        if 0 < length <= MAX_UNAUTHENTICATED_DRAIN_BYTES:
+            try:
+                self._read_body(length)
+            except (_ClientTooSlow, OSError):
+                pass
+
+    def _read_body(self, length: int) -> bytes:
+        """Read exactly ``length`` bytes within one request deadline.
+
+        The socket timeout bounds each read; the deadline bounds the total, so
+        a client cannot keep a worker busy by trickling bytes.
+        """
+        deadline = time.monotonic() + self.server.request_timeout
+        chunks: list[bytes] = []
+        remaining = length
+        while remaining > 0:
+            if time.monotonic() > deadline:
+                raise _ClientTooSlow()
+            try:
+                chunk = self.rfile.read1(min(remaining, 64 * 1024))
+            except TimeoutError as error:
+                raise _ClientTooSlow() from error
+            if not chunk:
+                raise ConnectionError("client closed the connection mid-body")
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
 
     def _read_request(self) -> dict[str, Any]:
         content_type = self.headers.get_content_type()
@@ -1397,7 +1552,16 @@ class ReceiverRequestHandler(BaseHTTPRequestHandler):
                 "request exceeds the configured limit",
             )
         try:
-            value = json.loads(self.rfile.read(length).decode("utf-8"))
+            body = self._read_body(length)
+        except (_ClientTooSlow, OSError) as error:
+            self.close_connection = True
+            raise ReceiverError(
+                HTTPStatus.REQUEST_TIMEOUT,
+                "request_timeout",
+                "request body was not received in time",
+            ) from error
+        try:
+            value = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise ReceiverError(
                 HTTPStatus.BAD_REQUEST, "json_invalid", "request body is not valid JSON"
@@ -1412,10 +1576,11 @@ class ReceiverRequestHandler(BaseHTTPRequestHandler):
         if self.path == "/healthz":
             self._write_json(HTTPStatus.OK, {"status": "ok"})
             return
-        if not self._require_authentication():
-            return
         decisions_match = SESSION_DECISIONS_PATH.fullmatch(self.path)
         rule_match = RULE_PATH.fullmatch(self.path)
+        operator = decisions_match is not None or rule_match is not None
+        if not self._require_authentication(operator=operator):
+            return
         if decisions_match is not None:
             try:
                 self._write_json(
@@ -1459,7 +1624,13 @@ class ReceiverRequestHandler(BaseHTTPRequestHandler):
             self._write_error(error)
 
     def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler contract
-        if not self._require_authentication():
+        operator = (
+            self.path == "/v1/rules"
+            or RULE_PROMOTE_PATH.fullmatch(self.path) is not None
+            or RULE_ROLLBACK_PATH.fullmatch(self.path) is not None
+            or DECISION_FEEDBACK_PATH.fullmatch(self.path) is not None
+        )
+        if not self._require_authentication(operator=operator):
             return
         try:
             request = self._read_request()
@@ -1540,7 +1711,37 @@ def _parse_arguments() -> argparse.Namespace:
     parser.add_argument("--cert", help="PEM server certificate chain")
     parser.add_argument("--key", help="PEM server private key")
     parser.add_argument("--client-ca", help="PEM CA used to require client certificates")
-    parser.add_argument("--token-env", default="AC_RECEIVER_TOKEN")
+    parser.add_argument(
+        "--token-env",
+        default="AC_RECEIVER_TOKEN",
+        help="environment variable holding the endpoint (shipper) bearer token",
+    )
+    parser.add_argument(
+        "--operator-token-env",
+        default="AC_RECEIVER_OPERATOR_TOKEN",
+        help=(
+            "environment variable holding the operator bearer token for rule, "
+            "decision and feedback routes; those routes are disabled when unset"
+        ),
+    )
+    parser.add_argument(
+        "--request-timeout",
+        type=float,
+        default=DEFAULT_REQUEST_TIMEOUT_SECONDS,
+        help="seconds allowed for a TLS handshake, a socket read, or a request body",
+    )
+    parser.add_argument(
+        "--connection-lifetime",
+        type=float,
+        default=DEFAULT_CONNECTION_LIFETIME_SECONDS,
+        help="seconds after which any connection is closed",
+    )
+    parser.add_argument(
+        "--max-connections",
+        type=int,
+        default=DEFAULT_MAX_CONNECTIONS,
+        help="connections served at once; further connections are closed",
+    )
     parser.add_argument("--heartbeat-ms", type=int, default=15_000)
     parser.add_argument("--attestation-ttl-ms", type=int, default=300_000)
     parser.add_argument(
@@ -1566,6 +1767,33 @@ def main() -> int:
             f"{arguments.token_env} must contain at least 32 characters",
             file=sys.stderr,
         )
+        return 2
+    operator_token = os.environ.get(arguments.operator_token_env) or None
+    if operator_token is not None and len(operator_token) < 32:
+        print(
+            f"{arguments.operator_token_env} must contain at least 32 characters",
+            file=sys.stderr,
+        )
+        return 2
+    if operator_token is not None and hmac.compare_digest(
+        operator_token.encode(), token.encode()
+    ):
+        print(
+            f"{arguments.operator_token_env} must differ from {arguments.token_env}",
+            file=sys.stderr,
+        )
+        return 2
+    if not 0.5 <= arguments.request_timeout <= 300:
+        print("--request-timeout must be between 0.5 and 300", file=sys.stderr)
+        return 2
+    if not arguments.request_timeout <= arguments.connection_lifetime <= 86_400:
+        print(
+            "--connection-lifetime must be between --request-timeout and 86400",
+            file=sys.stderr,
+        )
+        return 2
+    if not 1 <= arguments.max_connections <= 4096:
+        print("--max-connections must be between 1 and 4096", file=sys.stderr)
         return 2
     if not 1_000 <= arguments.heartbeat_ms <= 3_600_000:
         print("--heartbeat-ms must be between 1000 and 3600000", file=sys.stderr)
@@ -1613,7 +1841,7 @@ def main() -> int:
         trusted_collectors,
         arguments.attestation_ttl_ms,
     )
-    server = ReceiverHttpServer((arguments.listen, arguments.port), store, token)
+    context: ssl.SSLContext | None = None
     if arguments.cert:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -1621,7 +1849,18 @@ def main() -> int:
         if arguments.client_ca:
             context.verify_mode = ssl.CERT_REQUIRED
             context.load_verify_locations(arguments.client_ca)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+    # The listening socket stays plain: each accepted connection completes its
+    # TLS handshake in its own worker thread (see ReceiverHttpServer).
+    server = ReceiverHttpServer(
+        (arguments.listen, arguments.port),
+        store,
+        token,
+        operator_token=operator_token,
+        ssl_context=context,
+        request_timeout=arguments.request_timeout,
+        connection_lifetime=arguments.connection_lifetime,
+        max_connections=arguments.max_connections,
+    )
 
     scheme = "http" if arguments.allow_insecure_http and not arguments.cert else "https"
     print(f"receiver listening on {scheme}://{arguments.listen}:{arguments.port}")

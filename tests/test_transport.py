@@ -4,11 +4,18 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
+import select
+import shutil
+import socket
 import sqlite3
+import ssl
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import closing
 from http import HTTPStatus
@@ -1050,6 +1057,236 @@ class HttpAuthenticationTests(unittest.TestCase):
             self.server.service_actions()
             state = self.server.store.session_status(session_id)
         self.assertEqual(state["state"], "heartbeat_timeout")
+
+
+ENDPOINT_TOKEN = "t" * 32
+OPERATOR_TOKEN = "o" * 32
+
+
+class _ReceiverServerFixture(unittest.TestCase):
+    """Runs a ReceiverHttpServer on an ephemeral port for raw-socket tests."""
+
+    def start_server(self, **options: Any) -> ReceiverHttpServer:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        store = ReceiverStore(Path(self.temporary.name) / "receiver.sqlite3")
+        server = ReceiverHttpServer(("127.0.0.1", 0), store, ENDPOINT_TOKEN, **options)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def stop() -> None:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+        self.addCleanup(stop)
+        self.port = server.server_port
+        return server
+
+    def raw_connection(self) -> socket.socket:
+        connection = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+        self.addCleanup(connection.close)
+        return connection
+
+    @staticmethod
+    def read_until_closed(connection: socket.socket, limit: float = 5.0) -> bytes:
+        connection.settimeout(limit)
+        received = b""
+        while True:
+            try:
+                chunk = connection.recv(65536)
+            except (ConnectionResetError, ConnectionAbortedError):
+                return received  # Windows reports a server close as a reset
+            if not chunk:
+                return received
+            received += chunk
+
+    def request(
+        self, method: str, path: str, token: str | None, body: bytes | None = None
+    ) -> tuple[int, dict[str, Any]]:
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        headers = {"Content-Type": "application/json"}
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            connection.request(method, path, body=body, headers=headers)
+            response = connection.getresponse()
+            return response.status, json.loads(response.read().decode("utf-8"))
+        finally:
+            connection.close()
+
+
+@unittest.skipUnless(shutil.which("openssl"), "openssl is required to issue a test certificate")
+class ReceiverTlsHandshakeTests(_ReceiverServerFixture):
+    def setUp(self) -> None:
+        self.certificates = tempfile.TemporaryDirectory()
+        self.addCleanup(self.certificates.cleanup)
+        directory = Path(self.certificates.name)
+        self.cert = directory / "cert.pem"
+        key = directory / "key.pem"
+        subprocess.run(
+            [
+                "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                "-keyout", str(key), "-out", str(self.cert),
+                "-subj", "/CN=localhost",
+                "-addext", "subjectAltName=IP:127.0.0.1",
+                "-days", "1",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.load_cert_chain(self.cert, key)
+
+    def test_stalled_handshake_does_not_block_other_clients(self) -> None:
+        self.start_server(ssl_context=self.context, request_timeout=10)
+        stalled = self.raw_connection()  # never sends a ClientHello
+        client = ReceiverClient(
+            f"https://127.0.0.1:{self.port}",
+            ENDPOINT_TOKEN,
+            ca_file=str(self.cert),
+            timeout_seconds=3,
+        )
+        seed, _ = make_session_records(1)
+        started = time.monotonic()
+        response = client.request("/v1/sessions", session_request(seed))
+        self.assertEqual(len(response["session_id"]), 32)
+        self.assertLess(time.monotonic() - started, 3)
+        stalled.close()
+
+    def test_stalled_handshake_times_out_and_is_counted(self) -> None:
+        server = self.start_server(ssl_context=self.context, request_timeout=0.3)
+        stalled = self.raw_connection()
+        self.assertEqual(self.read_until_closed(stalled), b"")
+        deadline = time.monotonic() + 2
+        while server.handshake_failures == 0 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(server.handshake_failures, 1)
+
+
+class ReceiverConnectionLimitTests(_ReceiverServerFixture):
+    def test_body_that_stalls_gets_request_timeout(self) -> None:
+        self.start_server(request_timeout=0.3)
+        connection = self.raw_connection()
+        connection.sendall(
+            b"POST /v1/sessions HTTP/1.1\r\nHost: x\r\n"
+            b"Authorization: Bearer " + ENDPOINT_TOKEN.encode() + b"\r\n"
+            b"Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{"
+        )
+        response = self.read_until_closed(connection)
+        self.assertTrue(response.startswith(b"HTTP/1.1 408"), response[:80])
+
+    def test_trickled_body_is_bounded_by_one_deadline(self) -> None:
+        self.start_server(request_timeout=0.5)
+        connection = self.raw_connection()
+        connection.sendall(
+            b"POST /v1/sessions HTTP/1.1\r\nHost: x\r\n"
+            b"Authorization: Bearer " + ENDPOINT_TOKEN.encode() + b"\r\n"
+            b"Content-Type: application/json\r\nContent-Length: 1000\r\n\r\n"
+        )
+        started = time.monotonic()
+        while time.monotonic() - started < 5:
+            # Read the response as soon as it is available, before sending
+            # again, so that a reset cannot discard it.
+            readable, _, _ = select.select([connection], [], [], 0.1)
+            if readable:
+                break
+            try:
+                connection.sendall(b" ")
+            except OSError:
+                break
+        response = self.read_until_closed(connection)
+        self.assertTrue(response.startswith(b"HTTP/1.1 408"), response[:80])
+        self.assertLess(time.monotonic() - started, 3)
+
+    def test_unauthenticated_large_body_is_not_read(self) -> None:
+        self.start_server(request_timeout=10)
+        connection = self.raw_connection()
+        connection.sendall(
+            b"POST /v1/sessions HTTP/1.1\r\nHost: x\r\n"
+            b"Content-Type: application/json\r\nContent-Length: 8000000\r\n\r\n"
+        )
+        started = time.monotonic()
+        response = self.read_until_closed(connection)
+        self.assertTrue(response.startswith(b"HTTP/1.1 401"), response[:80])
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_connections_over_the_limit_are_closed_without_blocking(self) -> None:
+        server = self.start_server(request_timeout=10, max_connections=2)
+        idle = [self.raw_connection(), self.raw_connection()]
+        time.sleep(0.2)  # let both connections take their slots
+        extra = self.raw_connection()
+        self.assertEqual(self.read_until_closed(extra, limit=2), b"")
+        self.assertGreaterEqual(server.rejected_connections, 1)
+        for connection in idle:
+            connection.close()
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            try:
+                status, _ = self.request("GET", "/healthz", None)
+                break
+            except (ConnectionError, http.client.RemoteDisconnected):
+                time.sleep(0.05)
+        self.assertEqual(status, HTTPStatus.OK)
+
+    def test_connection_lifetime_closes_a_slow_header(self) -> None:
+        self.start_server(request_timeout=10, connection_lifetime=0.3)
+        connection = self.raw_connection()
+        connection.sendall(b"GET /healthz HTTP/1.1\r\n")  # headers never finish
+        started = time.monotonic()
+        self.read_until_closed(connection)
+        self.assertLess(time.monotonic() - started, 3)
+
+    def test_invalid_limits_are_rejected(self) -> None:
+        store = ReceiverStore(":memory:")
+        with self.assertRaises(ValueError):
+            ReceiverHttpServer(("127.0.0.1", 0), store, ENDPOINT_TOKEN, max_connections=0)
+
+
+class ReceiverOperatorCredentialTests(_ReceiverServerFixture):
+    RULE = "/v1/rules/rule.absent"
+
+    def test_endpoint_token_cannot_use_operator_routes(self) -> None:
+        self.start_server(operator_token=OPERATOR_TOKEN)
+        for method, path, body in (
+            ("GET", self.RULE, None),
+            ("GET", f"/v1/sessions/{'0' * 32}/decisions", None),
+            ("POST", "/v1/rules", b"{}"),
+            ("POST", f"{self.RULE}/promote", b"{}"),
+            ("POST", f"{self.RULE}/rollback", b'{"version":1}'),
+            ("POST", f"/v1/decisions/{'0' * 64}/feedback", b'{"false_positive":true}'),
+        ):
+            with self.subTest(method=method, path=path):
+                status, value = self.request(method, path, ENDPOINT_TOKEN, body)
+                self.assertEqual(status, HTTPStatus.FORBIDDEN)
+                self.assertEqual(value["error"]["code"], "operator_credential_required")
+
+    def test_operator_token_reaches_operator_routes_only(self) -> None:
+        self.start_server(operator_token=OPERATOR_TOKEN)
+        status, value = self.request("GET", self.RULE, OPERATOR_TOKEN)
+        self.assertEqual(status, HTTPStatus.NOT_FOUND)
+        self.assertEqual(value["error"]["code"], "correlation_rule_not_found")
+        seed, _ = make_session_records(1)
+        status, value = self.request(
+            "POST",
+            "/v1/sessions",
+            OPERATOR_TOKEN,
+            json.dumps(session_request(seed)).encode(),
+        )
+        self.assertEqual(status, HTTPStatus.UNAUTHORIZED)
+
+    def test_operator_routes_are_disabled_without_an_operator_token(self) -> None:
+        self.start_server()
+        status, value = self.request("GET", self.RULE, ENDPOINT_TOKEN)
+        self.assertEqual(status, HTTPStatus.FORBIDDEN)
+        self.assertEqual(value["error"]["code"], "operator_access_disabled")
+
+    def test_operator_token_must_differ_from_endpoint_token(self) -> None:
+        store = ReceiverStore(":memory:")
+        with self.assertRaises(ValueError):
+            ReceiverHttpServer(
+                ("127.0.0.1", 0), store, ENDPOINT_TOKEN, operator_token=ENDPOINT_TOKEN
+            )
 
 
 if __name__ == "__main__":
