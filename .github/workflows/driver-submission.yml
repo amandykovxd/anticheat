@@ -49,15 +49,23 @@ jobs:
         shell: pwsh
         env:
           AC_DRIVER_SIGNING_CERT_SHA1: ${{ secrets.AC_DRIVER_SIGNING_CERT_SHA1 }}
+          # Inputs reach the script through the environment, never through
+          # template expansion into the script text.
+          AC_TIMESTAMP_URL: ${{ inputs.timestamp_url }}
         run: |
           if (-not $env:AC_DRIVER_SIGNING_CERT_SHA1) {
             throw 'AC_DRIVER_SIGNING_CERT_SHA1 is not configured'
+          }
+          $timestampUri = $null
+          if (-not [Uri]::TryCreate($env:AC_TIMESTAMP_URL, [UriKind]::Absolute, [ref]$timestampUri) -or
+              $timestampUri.Scheme -notin @('http', 'https')) {
+            throw 'timestamp_url must be an absolute http or https URL'
           }
           .\tools\windows\New-DriverSubmission.ps1 `
             -DriverBuildDirectory out\driver\x64\Release `
             -OutputDirectory out\driver-submission `
             -CertificateThumbprint $env:AC_DRIVER_SIGNING_CERT_SHA1 `
-            -TimestampUrl '${{ inputs.timestamp_url }}' `
+            -TimestampUrl $timestampUri.AbsoluteUri `
             -MachineCertificateStore
 
       - name: Upload Partner Center submission
