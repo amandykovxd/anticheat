@@ -83,6 +83,15 @@ ctest --test-dir build-win32 -C Release --output-on-failure
 Portable-core changes must pass with AddressSanitizer and
 UndefinedBehaviorSanitizer on a supported Clang or GCC environment.
 
+### Test policy
+
+New functionality and every bug fix must come with automated tests in the same
+pull request: a CTest case for C code, or a `unittest` case for the Python
+tools. A bug fix adds a test that fails without the fix. Behavior that can only
+be checked on real hardware, such as a kernel driver load, is documented with
+the manual validation steps and their output instead. Reviewers do not merge a
+change that removes coverage without explaining why.
+
 ### Fuzzing
 
 `fuzz/` holds libFuzzer targets for the portable parsers that read hostile
