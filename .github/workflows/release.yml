@@ -205,6 +205,13 @@ jobs:
           ls -l
           files=(*.zip SHA256SUMS *.sigstore.json multiple.intoto.jsonl)
           if gh release view "$TAG" > /dev/null 2>&1; then
+            # Never replace the bytes of a release people may already have
+            # downloaded. Published releases are signed in place with
+            # sign-existing-release.yml instead.
+            if [ "$(gh release view "$TAG" --json isDraft -q .isDraft)" != "true" ]; then
+              echo "::error::Release $TAG is already published; refusing to replace its assets."
+              exit 1
+            fi
             gh release upload "$TAG" --clobber "${files[@]}"
           else
             gh release create "$TAG" \
