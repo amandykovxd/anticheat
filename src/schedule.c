@@ -10,6 +10,34 @@ static size_t ac_schedule_gcd(size_t left, size_t right)
     return left;
 }
 
+/* (left + right) % modulus for left, right < modulus, without overflow. */
+static size_t ac_schedule_add_mod(size_t left, size_t right, size_t modulus)
+{
+    return left >= modulus - right ? left - (modulus - right) : left + right;
+}
+
+/*
+ * (left * right) % modulus without overflow. A plain product wraps once the
+ * operands exceed the square root of SIZE_MAX (65536 on 32-bit builds), which
+ * breaks the permutation and makes the scan skip some indexes and repeat
+ * others.
+ */
+static size_t ac_schedule_mul_mod(size_t left, size_t right, size_t modulus)
+{
+    size_t result = 0;
+
+    left %= modulus;
+    right %= modulus;
+    while (right != 0) {
+        if ((right & 1u) != 0) {
+            result = ac_schedule_add_mod(result, left, modulus);
+        }
+        left = ac_schedule_add_mod(left, left, modulus);
+        right >>= 1u;
+    }
+    return result;
+}
+
 uint32_t ac_schedule_delay_from_random(
     uint32_t minimum_ms,
     uint32_t maximum_ms,
@@ -55,7 +83,10 @@ size_t ac_schedule_permutation_index(
     if (count == 0) {
         return 0;
     }
-    return ((position % count) * (step % count) + (start % count)) % count;
+    return ac_schedule_add_mod(
+        ac_schedule_mul_mod(position, step, count),
+        start % count,
+        count);
 }
 
 size_t ac_schedule_cyclic_index(
@@ -66,5 +97,5 @@ size_t ac_schedule_cyclic_index(
     if (count == 0) {
         return 0;
     }
-    return ((position % count) + (start % count)) % count;
+    return ac_schedule_add_mod(position % count, start % count, count);
 }

@@ -716,6 +716,21 @@ static void test_schedule_singleton(void)
     AC_CHECK(ac_schedule_permutation_index(100u, 0u, 88u, 1u) == 0u);
 }
 
+static void test_schedule_large_counts(void)
+{
+    const size_t count = SIZE_MAX;
+    const size_t step = ac_schedule_coprime_step(count, (uint64_t)(SIZE_MAX - 1u));
+
+    AC_CHECK(step == SIZE_MAX - 1u);
+    /* 2 * (n - 1) mod n == n - 2; a wrapping product yields n - 3. */
+    AC_CHECK(ac_schedule_permutation_index(2u, count, 0u, step) == count - 2u);
+    AC_CHECK(ac_schedule_permutation_index(1u, count, count - 1u, step) == count - 2u);
+    AC_CHECK(ac_schedule_permutation_index(0u, count, count - 1u, step) == count - 1u);
+    /* (n - 1) + (n - 1) mod n == n - 2; a wrapping sum yields n - 3. */
+    AC_CHECK(ac_schedule_cyclic_index(count - 1u, count, count - 1u) == count - 2u);
+    AC_CHECK(ac_schedule_cyclic_index(count, count, 5u) == 5u);
+}
+
 static void test_schedule_fair_windows(void)
 {
     bool visited[129];
@@ -1212,6 +1227,7 @@ static const AcPortableTestCase g_test_cases[] = {
     {"schedule_delay_bounds", test_schedule_delay_bounds},
     {"schedule_permutation", test_schedule_permutation},
     {"schedule_singleton", test_schedule_singleton},
+    {"schedule_large_counts", test_schedule_large_counts},
     {"schedule_fair_windows", test_schedule_fair_windows},
     {"dedup_suppresses_repeats", test_dedup_suppresses_repeats},
     {"dedup_zero_interval", test_dedup_never_repeats_with_zero_interval},
