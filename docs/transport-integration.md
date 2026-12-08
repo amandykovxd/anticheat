@@ -81,7 +81,7 @@ python tools/reference_receiver.py \
   --key /etc/anticheat/tls/server-key.pem \
   --client-ca /etc/anticheat/tls/client-ca.pem \
   --heartbeat-ms 15000 \
-  --trusted-collector launcher-node-017:<collector-file-sha256>:<mapped-image-sha256>:0.4.0:<collector-build-sha256>
+  --trusted-collector launcher-node-017:<collector-file-sha256>:<mapped-image-sha256>:0.5.0:<collector-build-sha256>
 ```
 
 Obtain the two trusted digests from the exact signed release binary on a clean

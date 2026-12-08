@@ -19,7 +19,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define AC_LINUX_VERSION "0.4.0"
+#define AC_LINUX_VERSION "0.5.0"
 #define AC_LINUX_SCHEMA 5u
 #define AC_LINUX_MAX_FDS 32768u
 #define AC_LINUX_JSON_PATH_CAPACITY (PATH_MAX * 6u + 1u)
@@ -801,7 +801,7 @@ int main(int argc, char **argv)
         "info",
         "agent_started",
         0,
-        "{\"agent\":\"anticheat-collector\",\"version\":\"0.4.0\","
+        "{\"agent\":\"anticheat-collector\",\"version\":\"" AC_LINUX_VERSION "\","
         "\"schema\":5,\"platform\":\"linux\","
         "\"mode\":\"procfs_user_telemetry\"}");
     if (!ac_linux_read_exe(options.pid, target_path, sizeof(target_path))) {
