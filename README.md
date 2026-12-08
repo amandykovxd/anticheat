@@ -151,7 +151,7 @@ transport, manifest-signing, log-verifier, and watchdog suites.
 The transport CTest entry contains
 62 protocol, attestation, manifest-ledger, correlation, persistence,
 file-identity, tamper, authentication, rotation, and backpressure
-tests. The watchdog entry contains 11 process identity, restart, terminal-state,
+tests. The watchdog entry contains 14 process identity, restart, terminal-state,
 and failure-recovery tests. The log-verifier entry contains 7 malformed-record
 and chain-digest tests for `tools/verify_log.py`.
 
