@@ -253,6 +253,25 @@ investigation. Connection failures, timeouts, and HTTP 5xx responses are
 transient. Do not automatically reset the spool or create a replacement
 session after a permanent chain or sequence failure.
 
+The reference receiver answers every request it has read, including failed
+ones, with a JSON error body:
+
+| Status | Code | Cause |
+| --- | --- | --- |
+| `400` | `content_length_invalid` | `Content-Length` is not a non-negative integer. |
+| `400` | `json_invalid` | The body is not UTF-8 JSON, is not an object, or contains `NaN`, `Infinity` or `-Infinity`. |
+| `400` | `request_invalid` | The request content cannot be processed, for example because it is nested too deeply. |
+| `411` | `content_length_required` | `Content-Length` is missing. |
+| `413` | `request_too_large` | `Content-Length` exceeds 8 MiB. |
+| `415` | `content_type_invalid` | `Content-Type` is not `application/json`. |
+| `500` | `internal_error` | An unexpected receiver error; the traceback is written to the receiver's standard error. |
+| `503` | `storage_unavailable` | A SQLite error, such as `database is locked` or a full disk. The response carries `Retry-After: 5`. |
+
+Responses to an invalid `Content-Length` or `Content-Type` close the
+connection without reading the body. A database error while expiring missed
+heartbeats is written to standard error and retried on the next poll; it does
+not stop the receiver.
+
 ## Verification
 
 Run the transport suite directly:
