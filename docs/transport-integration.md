@@ -25,11 +25,42 @@ certificate with the operating-system trust store or `--ca-file`. Optional
 mutual TLS is enabled with `--client-cert` and `--client-key`; the receiver
 requires client certificates when started with `--client-ca`.
 
-Every request also carries a bearer credential from `AC_RECEIVER_TOKEN` by
-default. The value must contain at least 32 characters. Supply credentials
-through the process environment or a service secret manager. Do not place
-tokens, private keys, or production certificates in command lines, repository
-files, logs, or CI configuration.
+Every request also carries a bearer credential. The receiver uses two
+separate credentials:
+
+| Credential | Default variable | Authorizes |
+| --- | --- | --- |
+| Endpoint | `AC_RECEIVER_TOKEN` | sessions, batches, heartbeats, terminal transitions, attestation challenges, session status |
+| Operator | `AC_RECEIVER_OPERATOR_TOKEN` | rule install, promotion and rollback, decision feedback, rule status, session decisions |
+
+The endpoint token is deployed to every shipper, so you must assume that an
+endpoint user can read it. It never authorizes an operator route: the receiver
+answers `403 operator_credential_required`. The operator token never authorizes
+telemetry routes. When no operator token is configured, operator routes answer
+`403 operator_access_disabled`. Keep the operator token only on operator
+workstations or in the control plane.
+
+Each value must contain at least 32 characters, and the two values must differ.
+Supply credentials through the process environment or a service secret manager.
+Do not place tokens, private keys, or production certificates in command lines,
+repository files, logs, or CI configuration.
+
+## Connection limits
+
+The receiver bounds what any one client can hold:
+
+| Option | Default | Bound |
+| --- | --- | --- |
+| `--request-timeout` | 15 s | TLS handshake, each socket read, and each request body as a whole |
+| `--connection-lifetime` | 120 s | any connection, including keep-alive |
+| `--max-connections` | 64 | connections served at once; further connections are closed on accept |
+
+TLS handshakes run in the connection's worker thread, so a client that never
+completes its handshake cannot stop the receiver from accepting other clients.
+An unauthenticated request body is read only up to 64 KiB, so that the client
+can read the `401`; a larger body closes the connection unread. Put a
+TLS-terminating load balancer or a connection-rate limit in front of the
+reference receiver when it is reachable from the Internet.
 
 Plain HTTP is rejected unless both components are explicitly started with
 `--allow-insecure-http`. That option is limited to loopback integration tests.
@@ -40,7 +71,8 @@ Create a database directory writable only by the receiver service account and
 start the service with its certificate chain and private key:
 
 ```text
-AC_RECEIVER_TOKEN=<service-secret>
+AC_RECEIVER_TOKEN=<endpoint-secret>
+AC_RECEIVER_OPERATOR_TOKEN=<operator-secret>
 python tools/reference_receiver.py \
   --listen 0.0.0.0 \
   --port 8443 \

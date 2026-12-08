@@ -6,6 +6,10 @@ anchor checks succeed. Client binaries receive no decision or account action.
 
 ## Rule format
 
+Rule, decision and feedback routes require the operator credential
+(`AC_RECEIVER_OPERATOR_TOKEN`), not the endpoint token that shippers hold; see
+[transport integration](transport-integration.md#security-configuration).
+
 Install a rule with authenticated `POST /v1/rules`:
 
 ```json
