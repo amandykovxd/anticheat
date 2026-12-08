@@ -389,6 +389,7 @@ static void ac_linux_scan_maps(
             permissions,
             &consumed);
         char *mapping;
+        size_t offset;
         bool anonymous;
         bool writable_executable;
 
@@ -399,10 +400,16 @@ static void ac_linux_scan_maps(
         if (permissions[2] != 'x') {
             continue;
         }
-        mapping = line + consumed;
-        while (*mapping == ' ' || *mapping == '\t') {
-            ++mapping;
+        /* %n is left untouched if the trailing fields did not match. */
+        if (consumed <= 0 || (size_t)consumed >= sizeof(line)) {
+            continue;
         }
+        offset = (size_t)consumed;
+        while (offset < sizeof(line) - 1u &&
+               (line[offset] == ' ' || line[offset] == '\t')) {
+            ++offset;
+        }
+        mapping = line + offset;
         mapping[strcspn(mapping, "\r\n")] = '\0';
         anonymous = *mapping == '\0';
         writable_executable = permissions[1] == 'w';

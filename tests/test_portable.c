@@ -171,6 +171,24 @@ static void test_range_index_many_entries(void)
     ac_range_index_free(&index);
 }
 
+static void test_range_index_rejects_wraparound(void)
+{
+    AcRangeIndex index;
+
+    ac_range_index_init(&index);
+    AC_CHECK(!ac_range_index_add(&index, UINTPTR_MAX - 0xfffu, 0x2000u));
+    AC_CHECK(!ac_range_index_add(&index, UINTPTR_MAX, 1u));
+    AC_CHECK(index.count == 0u);
+
+    AC_CHECK(ac_range_index_add(&index, UINTPTR_MAX - 0xfffu, 0xfffu));
+    ac_range_index_finalize(&index);
+    AC_CHECK(ac_range_index_contains(&index, UINTPTR_MAX - 0xfffu, 0xfffu));
+    AC_CHECK(!ac_range_index_contains(&index, UINTPTR_MAX - 0x10u, 0x100u));
+    AC_CHECK(!ac_range_index_contains(&index, UINTPTR_MAX - 0x10u, SIZE_MAX));
+
+    ac_range_index_free(&index);
+}
+
 static void test_dedup_suppresses_repeats(void)
 {
     AcDedup dedup;
@@ -1190,6 +1208,7 @@ static const AcPortableTestCase g_test_cases[] = {
     {"range_index", test_range_index},
     {"range_index_merges_overlaps", test_range_index_merges_overlaps},
     {"range_index_many_entries", test_range_index_many_entries},
+    {"range_index_rejects_wraparound", test_range_index_rejects_wraparound},
     {"schedule_delay_bounds", test_schedule_delay_bounds},
     {"schedule_permutation", test_schedule_permutation},
     {"schedule_singleton", test_schedule_singleton},

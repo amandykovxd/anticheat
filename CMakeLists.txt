@@ -40,6 +40,7 @@ if(BUILD_TESTING)
         range_index
         range_index_merges_overlaps
         range_index_many_entries
+        range_index_rejects_wraparound
         schedule_delay_bounds
         schedule_permutation
         schedule_singleton
@@ -102,6 +103,21 @@ if(BUILD_TESTING)
             PROPERTIES
                 LABELS "manifest;operations"
                 TIMEOUT 120
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                ENVIRONMENT
+                    "PYTHONDONTWRITEBYTECODE=1;PYTHONWARNINGS=error::ResourceWarning"
+        )
+        add_test(
+            NAME operations.verify_log
+            COMMAND
+                ${Python3_EXECUTABLE}
+                -m unittest -v tests/test_verify_log.py
+        )
+        set_tests_properties(
+            operations.verify_log
+            PROPERTIES
+                LABELS "operations"
+                TIMEOUT 60
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
                 ENVIRONMENT
                     "PYTHONDONTWRITEBYTECODE=1;PYTHONWARNINGS=error::ResourceWarning"

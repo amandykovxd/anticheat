@@ -3,15 +3,19 @@
 #include <stdlib.h>
 #include <string.h>
 
-static uintptr_t ac_range_end(uintptr_t base, size_t size)
+/*
+ * Computes the exclusive end of [base, base + size). A range that is empty or
+ * would wrap past the top of the address space is rejected rather than
+ * clamped: clamping made a wrapped query look contained by any range that had
+ * itself been clamped to UINTPTR_MAX.
+ */
+static bool ac_range_end(uintptr_t base, size_t size, uintptr_t *end_out)
 {
-    if (size == 0) {
-        return base;
+    if (size == 0 || (uintptr_t)size > UINTPTR_MAX - base) {
+        return false;
     }
-    if ((uintptr_t)size > UINTPTR_MAX - base) {
-        return UINTPTR_MAX;
-    }
-    return base + (uintptr_t)size;
+    *end_out = base + (uintptr_t)size;
+    return true;
 }
 
 static int ac_range_compare(const void *left, const void *right)
@@ -71,8 +75,7 @@ bool ac_range_index_add(AcRangeIndex *index, uintptr_t base, size_t size)
         return false;
     }
 
-    end = ac_range_end(base, size);
-    if (end <= base) {
+    if (!ac_range_end(base, size, &end)) {
         return false;
     }
 
@@ -138,8 +141,7 @@ bool ac_range_index_contains(const AcRangeIndex *index, uintptr_t base, size_t s
         return false;
     }
 
-    end = ac_range_end(base, size);
-    if (end <= base) {
+    if (!ac_range_end(base, size, &end)) {
         return false;
     }
 
