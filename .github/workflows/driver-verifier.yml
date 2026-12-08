@@ -23,6 +23,10 @@ jobs:
   verifier:
     name: Driver Verifier ${{ inputs.phase }}
     runs-on: [self-hosted, windows, x64, anticheat-driver-test]
+    # Lab runner: no hosted history. Each phase (Enable, Query, Reset) is a
+    # single verifier.exe call plus evidence upload; 30 minutes is generous
+    # and releases the driver-verifier-lab group if the machine hangs.
+    timeout-minutes: 30
     environment: driver-qualification
 
     steps:

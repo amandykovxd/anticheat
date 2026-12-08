@@ -21,6 +21,10 @@ jobs:
   qualify:
     name: Execute HLK test collection
     runs-on: [self-hosted, windows, x64, hlk-controller]
+    # Lab runner: no hosted history. HLK test collections routinely run for
+    # several hours, so allow 12 hours; anything longer is a hung controller
+    # blocking the anticheat-hlk-lab concurrency group.
+    timeout-minutes: 720
     environment: driver-qualification
 
     steps:

@@ -18,9 +18,19 @@ jobs:
   kernel-driver:
     name: windows x64 kernel driver
     runs-on: windows-2022
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The SDK/WDK packages are large and change only when packages.config
+      # does. On a cache hit the restore below finds them already present and
+      # is near-instant; on a miss it downloads them and the cache is saved.
+      - name: Cache WDK NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: driver/packages
+          key: wdk-nuget-${{ runner.os }}-${{ hashFiles('driver/packages.config') }}
 
       - name: Restore WDK NuGet packages
         shell: pwsh
@@ -105,6 +115,7 @@ jobs:
   windows:
     name: windows ${{ matrix.arch }}
     runs-on: windows-2022
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -205,6 +216,7 @@ jobs:
   macos:
     name: macos user-mode collector
     runs-on: macos-latest
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -254,6 +266,7 @@ jobs:
   linux:
     name: linux user-mode collector
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -293,6 +306,7 @@ jobs:
   portable-core:
     name: portable core (sanitizers)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
