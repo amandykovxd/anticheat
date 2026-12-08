@@ -44,6 +44,7 @@ if(BUILD_TESTING)
         schedule_delay_bounds
         schedule_permutation
         schedule_singleton
+        schedule_large_counts
         schedule_fair_windows
         dedup_suppresses_repeats
         dedup_zero_interval
