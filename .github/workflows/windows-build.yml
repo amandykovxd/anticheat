@@ -18,9 +18,19 @@ jobs:
   kernel-driver:
     name: windows x64 kernel driver
     runs-on: windows-2022
+    timeout-minutes: 30
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The SDK/WDK packages are large and change only when packages.config
+      # does. On a cache hit the restore below finds them already present and
+      # is near-instant; on a miss it downloads them and the cache is saved.
+      - name: Cache WDK NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: driver/packages
+          key: wdk-nuget-${{ runner.os }}-${{ hashFiles('driver/packages.config') }}
 
       - name: Restore WDK NuGet packages
         shell: pwsh
@@ -96,7 +106,7 @@ jobs:
             Set-Content -Encoding ascii $checksumPath
 
       - name: Upload unsigned driver package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: AcTelemetry-unsigned-x64
           path: out/driver/x64/Release
@@ -105,6 +115,7 @@ jobs:
   windows:
     name: windows ${{ matrix.arch }}
     runs-on: windows-2022
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -119,7 +130,7 @@ jobs:
             install_dir: out/install/windows-win32
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Configure
         run: cmake --preset ${{ matrix.preset }}
@@ -196,7 +207,7 @@ jobs:
           Copy-Item smoke.jsonl '${{ matrix.install_dir }}\smoke.jsonl'
 
       - name: Upload collector package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: anticheat-${{ matrix.arch }}
           path: ${{ matrix.install_dir }}
@@ -205,9 +216,10 @@ jobs:
   macos:
     name: macos user-mode collector
     runs-on: macos-latest
+    timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Configure
         run: cmake --preset macos
@@ -245,7 +257,7 @@ jobs:
           cp macos-smoke.jsonl out/install/macos/smoke.jsonl
 
       - name: Upload collector package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: anticheat-macos
           path: out/install/macos
@@ -254,9 +266,10 @@ jobs:
   linux:
     name: linux user-mode collector
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Configure
         run: cmake -S . -B out/build/linux -DCMAKE_BUILD_TYPE=Release
@@ -284,7 +297,7 @@ jobs:
           cp linux-smoke.jsonl out/install/linux/smoke.jsonl
 
       - name: Upload collector package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: anticheat-linux-x64
           path: out/install/linux
@@ -293,9 +306,10 @@ jobs:
   portable-core:
     name: portable core (sanitizers)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Build and test under AddressSanitizer and UBSan
         run: |
