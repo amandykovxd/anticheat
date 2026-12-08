@@ -25,7 +25,7 @@ that made the change.
   per file and SLSA provenance (`multiple.intoto.jsonl`); new releases start
   as drafts. `sign-existing-release` adds Sigstore bundles (no provenance) to
   releases published before it. SECURITY.md explains how to verify both
-  ([#PRNUM](https://github.com/amandykovxd/anticheat/pull/PRNUM)).
+  ([#60](https://github.com/amandykovxd/anticheat/pull/60)).
 - `tools/demo.py` runs the whole pipeline (fixture, collector, shipper,
   receiver, verifier) on macOS or Linux in about five minutes. CTest runs it
   as `*.demo_end_to_end` ([#55](https://github.com/amandykovxd/anticheat/pull/55)).
