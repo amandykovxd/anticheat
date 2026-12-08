@@ -46,6 +46,12 @@ if(AC_CASE STREQUAL "version")
     if(NOT collector_line MATCHES "^collector_version=[0-9]+\\.[0-9]+\\.[0-9]+$")
         message(FATAL_ERROR "invalid collector version line: ${collector_line}")
     endif()
+    # The compiled version must match project(VERSION) in CMakeLists.txt.
+    if(DEFINED AC_EXPECTED_VERSION AND
+       NOT collector_line STREQUAL "collector_version=${AC_EXPECTED_VERSION}")
+        message(FATAL_ERROR
+            "collector reports ${collector_line}, project version is ${AC_EXPECTED_VERSION}")
+    endif()
     if(NOT schema_line MATCHES "^event_schema_version=[0-9]+$")
         message(FATAL_ERROR "invalid event schema version line: ${schema_line}")
     endif()

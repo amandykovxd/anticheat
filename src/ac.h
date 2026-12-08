@@ -16,7 +16,7 @@
 #include "text.h"
 
 #define AC_AGENT_NAME "anticheat-collector"
-#define AC_AGENT_VERSION "0.4.0"
+#define AC_AGENT_VERSION "0.5.0"
 #define AC_SCHEMA_VERSION 5u
 
 #define AC_MAX_MODULES 8192u

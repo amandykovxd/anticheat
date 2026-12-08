@@ -7,6 +7,44 @@ that made the change.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-08
+
+### Security
+
+- The reference receiver completes TLS handshakes in each connection's worker
+  thread under a timeout. Before, the handshake ran inside `accept()`, so one
+  client that never sent a ClientHello stopped the receiver from accepting
+  connections and from expiring missed heartbeats
+  ([GHSA-q5wq-8xxv-hqpv](https://github.com/amandykovxd/anticheat/security/advisories/GHSA-q5wq-8xxv-hqpv),
+  [#50](https://github.com/amandykovxd/anticheat/pull/50)).
+- The reference receiver bounds slow clients: `--request-timeout` for each read
+  and each request body, `--connection-lifetime`, and `--max-connections`.
+  Unauthenticated bodies are drained only up to 64 KiB
+  ([GHSA-qxrj-vww3-vq98](https://github.com/amandykovxd/anticheat/security/advisories/GHSA-qxrj-vww3-vq98),
+  [#50](https://github.com/amandykovxd/anticheat/pull/50)).
+- Rule, decision and feedback routes require a separate operator token. Before,
+  the endpoint token held by every shipper could install, promote and roll back
+  rules and submit decision feedback
+  ([GHSA-7ppw-wprf-vwx7](https://github.com/amandykovxd/anticheat/security/advisories/GHSA-7ppw-wprf-vwx7),
+  [#50](https://github.com/amandykovxd/anticheat/pull/50)).
+- Collector events stay valid UTF-8 JSON when a module chooses a hostile PE
+  section name or a mapping path contains ill-formed UTF-8, so such a module
+  can no longer stop the shipper. Integrity reads reject files larger than
+  `SIZE_MAX`, which closes a heap overflow on Win32 with a 4 GiB
+  `--integrity-max-file` ([#45](https://github.com/amandykovxd/anticheat/pull/45)).
+- Manually dispatched lab and signing workflows pass inputs through the
+  environment instead of expanding them into PowerShell script text
+  ([#30](https://github.com/amandykovxd/anticheat/pull/30)).
+
+### Changed
+
+- **Operators must set `AC_RECEIVER_OPERATOR_TOKEN`** (at least 32 characters,
+  different from `AC_RECEIVER_TOKEN`) to use `/v1/rules*`, `/v1/decisions/*`
+  and `/v1/sessions/*/decisions`. Without it those routes return
+  `403 operator_access_disabled`. The endpoint protocol is unchanged.
+- The CLI tests check that the compiled collector version matches
+  `project(VERSION)`.
+
 ### Added
 
 - Ed25519-signed application manifests (`ac-manifest-v2`): an identity header
@@ -24,6 +62,7 @@ that made the change.
   ([#26](https://github.com/amandykovxd/anticheat/pull/26)).
 - `operations.verify_log` CTest suite for `tools/verify_log.py`
   ([#28](https://github.com/amandykovxd/anticheat/pull/28)).
+- Changelog ([#31](https://github.com/amandykovxd/anticheat/pull/31)).
 
 ### Fixed
 
@@ -43,6 +82,8 @@ that made the change.
   ([#29](https://github.com/amandykovxd/anticheat/pull/29)).
 - The shipper stores Windows file identities exactly, including 128-bit ReFS
   file IDs ([#25](https://github.com/amandykovxd/anticheat/pull/25)).
+- The Linux collector's `agent_started` event reports the compiled version
+  instead of a hard-coded string.
 
 ## [0.4.0] - 2026-08-04
 
@@ -51,5 +92,6 @@ collectors for Windows, macOS and Linux, and the delivery, supervision and
 verification tooling around them. See the
 [release notes](https://github.com/amandykovxd/anticheat/releases/tag/v0.4.0).
 
-[Unreleased]: https://github.com/amandykovxd/anticheat/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/amandykovxd/anticheat/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/amandykovxd/anticheat/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/amandykovxd/anticheat/releases/tag/v0.4.0

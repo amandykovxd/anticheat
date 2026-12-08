@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(anticheat_telemetry VERSION 0.4.0 LANGUAGES C)
+project(anticheat_telemetry VERSION 0.5.0 LANGUAGES C)
 
 function(ac_enable_warnings target)
     if(MSVC)
@@ -177,6 +177,7 @@ if(APPLE)
                     ${CMAKE_COMMAND}
                     "-DAC_CASE=${test_case}"
                     "-DAC_EXECUTABLE=$<TARGET_FILE:anticheat>"
+                    "-DAC_EXPECTED_VERSION=${PROJECT_VERSION}"
                     "-DAC_WORKING_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/macos-cli/${test_case}"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli.cmake"
             )
@@ -228,6 +229,10 @@ if(UNIX AND NOT APPLE)
 
     if(BUILD_TESTING)
         add_test(NAME linux.cli.version COMMAND anticheat --version)
+        set_tests_properties(
+            linux.cli.version
+            PROPERTIES PASS_REGULAR_EXPRESSION "collector_version=${PROJECT_VERSION}\n"
+        )
         add_test(NAME linux.cli.help COMMAND anticheat --help)
         add_test(
             NAME linux.live_self_scan
@@ -389,6 +394,7 @@ if(BUILD_TESTING)
                 ${CMAKE_COMMAND}
                 "-DAC_CASE=${test_case}"
                 "-DAC_EXECUTABLE=$<TARGET_FILE:anticheat>"
+                "-DAC_EXPECTED_VERSION=${PROJECT_VERSION}"
                 "-DAC_WORKING_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/cli-contract/${test_case}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli.cmake"
         )
