@@ -7,22 +7,51 @@ that made the change.
 
 ## [Unreleased]
 
-### Fixed
+### Changed
 
-- The Linux and macOS collectors no longer drop an oversized record after
-  taking its sequence number. They write a `details_too_large` placeholder,
-  count `log_truncated_lines` and `log_write_failures` (failed `fwrite` or
-  `fflush`), and report both in `agent_stopped`, like the Windows collector
-  ([#49](https://github.com/amandykovxd/anticheat/issues/49)).
+- **The Linux and macOS collectors rotate their log at 32 MiB by default**,
+  like Windows. Before, the log grew without limit. Use `--max-log-bytes 0` to
+  turn rotation off ([#58](https://github.com/amandykovxd/anticheat/pull/58)).
+- The reference receiver returns 411 for a request without `Content-Length`
+  (before: 413) and 400 for a negative one. Shippers always send the header
+  ([#57](https://github.com/amandykovxd/anticheat/pull/57)).
+- All GitHub Actions are pinned to commit SHAs, and every job has a timeout
+  ([#54](https://github.com/amandykovxd/anticheat/pull/54)).
 
 ### Added
 
+- `tools/demo.py` runs the whole pipeline (fixture, collector, shipper,
+  receiver, verifier) on macOS or Linux in about five minutes. CTest runs it
+  as `*.demo_end_to_end` ([#55](https://github.com/amandykovxd/anticheat/pull/55)).
 - `--max-log-bytes` (alias `--log-max-bytes`) and `--log-generations` for the
   Linux and macOS collectors, with the Windows defaults (32 MiB, 5
-  generations). Rotation renames `events.jsonl` to `events.jsonl.1` and keeps
-  the sequence and hash chain, so `tools/telemetry_shipper.py` and
-  `tools/verify_log.py` follow it as on Windows
-  ([#49](https://github.com/amandykovxd/anticheat/issues/49)).
+  generations). Rotation keeps the sequence and hash chain, so
+  `tools/telemetry_shipper.py` and `tools/verify_log.py` follow it as on
+  Windows ([#58](https://github.com/amandykovxd/anticheat/pull/58)).
+- OpenSSF Scorecard workflow, a WDK cache for the kernel-driver build, and
+  Dependabot updates for NuGet
+  ([#54](https://github.com/amandykovxd/anticheat/pull/54)).
+
+### Fixed
+
+- The shipper follows rotated generations in order and checks the identity of
+  the file it actually opened, so a rotation between two reads no longer skips
+  or repeats a segment ([#56](https://github.com/amandykovxd/anticheat/pull/56)).
+- The Linux and macOS collectors no longer drop an oversized record after
+  taking its sequence number. They write a `details_too_large` placeholder,
+  count `log_truncated_lines` and `log_write_failures`, and report both in
+  `agent_stopped`, like the Windows collector
+  ([#58](https://github.com/amandykovxd/anticheat/pull/58)).
+- The reference receiver answers every failed request: storage errors return
+  503 `storage_unavailable` with `Retry-After`, unexpected errors return 500,
+  and `NaN`/`Infinity` in a body return 400. A database error during session
+  expiry is logged and retried instead of stopping the server. The receiver no
+  longer resolves its host name at bind time, which could stall startup
+  ([#55](https://github.com/amandykovxd/anticheat/pull/55),
+  [#57](https://github.com/amandykovxd/anticheat/pull/57)).
+- The session watchdog starts even when the receiver rejects a queued terminal
+  notice. It retries with backoff and treats a terminal-state conflict as
+  resolved ([#53](https://github.com/amandykovxd/anticheat/pull/53)).
 
 ## [0.5.0] - 2026-12-08
 

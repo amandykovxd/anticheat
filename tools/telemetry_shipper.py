@@ -18,7 +18,7 @@ import urllib.request
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from transport_common import (
     CHAIN_ALGORITHM,
@@ -39,6 +39,7 @@ DEFAULT_MAX_SPOOL_AGE_SECONDS = 24 * 60 * 60
 DEFAULT_BATCH_RECORDS = 128
 DEFAULT_BATCH_BYTES = 1024 * 1024
 MAX_ROTATION_GENERATIONS = 64
+ROTATION_RETRY_DELAY_SECONDS = 0.05
 
 
 class ShipperError(RuntimeError):
@@ -80,6 +81,17 @@ class IngestResult:
     batches: int
     spool_bytes: int
     at_end: bool
+
+
+@dataclass
+class _OpenSource:
+    """A source generation opened by the cursor, with its fstat identity."""
+
+    handle: BinaryIO
+    path: Path
+    generation: int  # 0 is the live file, N is events.jsonl.N
+    identity: str
+    size: int
 
 
 class TransportSpool:
@@ -190,20 +202,80 @@ class TransportSpool:
                 )
 
     @staticmethod
-    def _identity(path: Path) -> tuple[str, int]:
-        status = path.stat()
-        return f"{int(status.st_dev)}:{int(status.st_ino)}", int(status.st_size)
+    def _open_identified(path: Path) -> tuple[BinaryIO, str, int]:
+        """Open ``path`` and return the handle with the identity and size of
+        the file actually opened.
 
-    def _matching_rotated_path(self, identity: str) -> Path | None:
-        for generation in range(1, MAX_ROTATION_GENERATIONS + 1):
-            candidate = Path(f"{self.source}.{generation}")
+        The identity comes from ``os.fstat`` on the descriptor, never from a
+        separate ``stat`` of the path: the collector rotates with a series of
+        remove and rename calls, so the name can refer to another file by the
+        time it is opened.
+        """
+        handle = path.open("rb")
+        try:
+            status = os.fstat(handle.fileno())
+        except BaseException:
+            handle.close()
+            raise
+        identity = f"{int(status.st_dev)}:{int(status.st_ino)}"
+        return handle, identity, int(status.st_size)
+
+    def _identity_at(self, path: Path) -> str | None:
+        try:
+            handle, identity, _ = self._open_identified(path)
+        except FileNotFoundError:
+            return None
+        handle.close()
+        return identity
+
+    def _generation_path(self, generation: int) -> Path:
+        if generation == 0:
+            return self.source
+        return Path(f"{self.source}.{generation}")
+
+    def _locate_once(self, identity: str) -> _OpenSource | None:
+        # Generations only move upward (live -> .1 -> .2 ...), so an ascending
+        # scan follows a file that is shifted while the scan is running.
+        for generation in range(0, MAX_ROTATION_GENERATIONS + 1):
+            path = self._generation_path(generation)
             try:
-                candidate_identity, _ = self._identity(candidate)
+                handle, candidate, size = self._open_identified(path)
             except FileNotFoundError:
                 continue
-            if candidate_identity == identity:
-                return candidate
+            if candidate == identity:
+                return _OpenSource(handle, path, generation, identity, size)
+            handle.close()
         return None
+
+    def _open_cursor_source(self, identity: str) -> _OpenSource:
+        located = self._locate_once(identity)
+        if located is None:
+            # A rotation can move the file past the scan or leave a name
+            # briefly unbound. Look once more before declaring a gap.
+            time.sleep(ROTATION_RETRY_DELAY_SECONDS)
+            located = self._locate_once(identity)
+        if located is None:
+            raise SourceGapError(
+                "the source rotated beyond retained generations before it was spooled"
+            )
+        return located
+
+    def _successor_identity(self, finished: _OpenSource) -> str | None:
+        """Return the identity of the file written after ``finished``.
+
+        The collector writes generation N-1 after generation N, and the live
+        file after ``.1``. The successor is opened first and the finished
+        file's name is checked afterwards; if the finished file is no longer
+        at its name, a rotation ran in between and None is returned so the
+        caller resolves the cursor again. None is also returned while the
+        successor's name is unbound during a rotation.
+        """
+        successor = self._identity_at(self._generation_path(finished.generation - 1))
+        if successor is None:
+            return None
+        if self._identity_at(finished.path) != finished.identity:
+            return None
+        return successor
 
     @staticmethod
     def _spool_bytes(connection: sqlite3.Connection) -> int:
@@ -244,7 +316,8 @@ class TransportSpool:
                 raise SourceGapError("spool database belongs to a different source path")
             return cursor
 
-        identity, _ = self._identity(self.source)
+        handle, identity, _ = self._open_identified(self.source)
+        handle.close()
         connection.execute(
             """
             INSERT INTO source_cursor (
@@ -258,20 +331,6 @@ class TransportSpool:
         ).fetchone()
         assert cursor is not None
         return cursor
-
-    def _resolve_cursor_path(
-        self, connection: sqlite3.Connection, cursor: sqlite3.Row
-    ) -> tuple[Path, bool]:
-        current_identity, _ = self._identity(self.source)
-        if cursor["file_identity"] == current_identity:
-            return self.source, True
-
-        rotated = self._matching_rotated_path(cursor["file_identity"])
-        if rotated is None:
-            raise SourceGapError(
-                "the source rotated beyond retained generations before it was spooled"
-            )
-        return rotated, False
 
     def _start_local_session(
         self,
@@ -322,6 +381,7 @@ class TransportSpool:
         total_records = 0
         total_batches = 0
         at_end = False
+        successor_misses = 0
 
         while True:
             now = _now_ms()
@@ -329,35 +389,46 @@ class TransportSpool:
                 connection.execute("BEGIN IMMEDIATE")
                 self._check_age_limit(connection, now)
                 cursor = self._initialize_cursor(connection)
-                cursor_path, is_current = self._resolve_cursor_path(connection, cursor)
-                offset = int(cursor["byte_offset"])
-                _, source_size = self._identity(cursor_path)
-                if offset > source_size:
-                    raise SourceGapError("source was truncated before it was spooled")
-
-                if offset == source_size:
-                    if not is_current:
-                        identity, _ = self._identity(self.source)
-                        connection.execute(
-                            """
-                            UPDATE source_cursor
-                               SET file_identity = ?, byte_offset = 0
-                             WHERE singleton = 1
-                            """,
-                            (identity,),
-                        )
-                        connection.commit()
-                        continue
-                    connection.commit()
-                    at_end = True
-                    break
-
                 session = None
                 if cursor["active_local_session_id"] is not None:
                     session = connection.execute(
                         "SELECT * FROM local_sessions WHERE local_session_id = ?",
                         (cursor["active_local_session_id"],),
                     ).fetchone()
+
+                offset = int(cursor["byte_offset"])
+                source = self._open_cursor_source(str(cursor["file_identity"]))
+                source_size = source.size
+                if offset > source_size:
+                    source.handle.close()
+                    raise SourceGapError("source was truncated before it was spooled")
+
+                if offset == source_size:
+                    source.handle.close()
+                    if source.generation == 0:
+                        connection.commit()
+                        at_end = True
+                        break
+                    successor = self._successor_identity(source)
+                    if successor is None:
+                        connection.commit()
+                        if successor_misses >= 1:
+                            # Still mid-rotation; the next poll resumes here.
+                            break
+                        successor_misses += 1
+                        time.sleep(ROTATION_RETRY_DELAY_SECONDS)
+                        continue
+                    successor_misses = 0
+                    connection.execute(
+                        """
+                        UPDATE source_cursor
+                           SET file_identity = ?, byte_offset = 0
+                         WHERE singleton = 1
+                        """,
+                        (successor,),
+                    )
+                    connection.commit()
+                    continue
 
                 records: list[str] = []
                 first_event_seq = 0
@@ -367,7 +438,7 @@ class TransportSpool:
                 batch_start_offset = offset
                 final_offset = offset
 
-                with cursor_path.open("rb") as source_file:
+                with source.handle as source_file:
                     source_file.seek(offset)
                     while len(records) < batch_records:
                         line_offset = source_file.tell()
