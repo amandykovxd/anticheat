@@ -139,20 +139,21 @@ are additionally tested with AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ### Automated test inventory
 
-Windows builds register 72 independent CTest cases: 29 portable algorithms,
+Windows builds register 75 independent CTest cases: 31 portable algorithms,
 37 Windows collector/core behaviors, 3 CLI contracts, and the transport,
-manifest-signing, and watchdog suites.
-macOS builds register 37 cases: 29 portable cases, 3 CLI contracts, one live
+manifest-signing, log-verifier, and watchdog suites.
+macOS builds register 40 cases: 31 portable cases, 3 CLI contracts, one live
 self-scan, one suspicious-region integration test, and the transport,
-manifest-signing, and watchdog suites.
-Linux builds register 37 cases: 29 portable cases, 3 Linux collector
+manifest-signing, log-verifier, and watchdog suites.
+Linux builds register 40 cases: 31 portable cases, 3 Linux collector
 contracts, one suspicious-mapping test, one process-audit test, and the
-transport, manifest-signing, and watchdog suites.
+transport, manifest-signing, log-verifier, and watchdog suites.
 The transport CTest entry contains
 50 protocol, attestation, manifest-ledger, correlation, persistence,
 file-identity, tamper, authentication, rotation, and backpressure
 tests. The watchdog entry contains 11 process identity, restart, terminal-state,
-and failure-recovery tests.
+and failure-recovery tests. The log-verifier entry contains 7 malformed-record
+and chain-digest tests for `tools/verify_log.py`.
 
 List the registered cases without executing them:
 
@@ -169,7 +170,7 @@ ctest --preset windows-x64-release -R "^core\.least_privilege_process_access$"
 
 The available labels include `portable`, `core`, `cli`, `windows`, `macos`,
 `linux`, `transport`, `manifest`, `operations`, and `integration`. The Windows
-CI matrix rejects a configuration that does not expose exactly 72 independent
+CI matrix rejects a configuration that does not expose exactly 75 independent
 CTest entries.
 
 ## Build and run on macOS
@@ -767,6 +768,7 @@ pull requests with required x64, Win32, and sanitizer checks.
 Start with:
 
 - [Contribution requirements](CONTRIBUTING.md)
+- [Changelog](CHANGELOG.md)
 - [`good first issue` tasks](https://github.com/amandykovxd/anticheat/labels/good%20first%20issue)
 - [`help wanted` tasks](https://github.com/amandykovxd/anticheat/labels/help%20wanted)
 - [Integration and design discussions](https://github.com/amandykovxd/anticheat/discussions)
