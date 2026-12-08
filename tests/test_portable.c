@@ -97,6 +97,40 @@ static void test_json_escaping(void)
     AC_CHECK(output[0] == '\0');
 }
 
+static void test_json_escaping_utf8(void)
+{
+    char output[64];
+    char small[8];
+
+    /* Well-formed multi-byte sequences pass through unchanged. */
+    AC_CHECK(ac_json_escape("\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80", output, sizeof(output)));
+    AC_CHECK(strcmp(output, "\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80") == 0);
+
+    /* Stray, truncated, overlong, surrogate and out-of-range bytes. */
+    AC_CHECK(ac_json_escape("a\xff", output, sizeof(output)));
+    AC_CHECK(strcmp(output, "a\\ufffd") == 0);
+    AC_CHECK(ac_json_escape("\x80z", output, sizeof(output)));
+    AC_CHECK(strcmp(output, "\\ufffdz") == 0);
+    AC_CHECK(ac_json_escape("\xe2\x82", output, sizeof(output)));
+    AC_CHECK(strcmp(output, "\\ufffd\\ufffd") == 0);
+    AC_CHECK(ac_json_escape("\xc0\xaf", output, sizeof(output)));
+    AC_CHECK(strcmp(output, "\\ufffd\\ufffd") == 0);
+    AC_CHECK(ac_json_escape("\xed\xa0\x80", output, sizeof(output)));
+    AC_CHECK(strcmp(output, "\\ufffd\\ufffd\\ufffd") == 0);
+    AC_CHECK(ac_json_escape("\xf4\x90\x80\x80", output, sizeof(output)));
+    AC_CHECK(strcmp(output, "\\ufffd\\ufffd\\ufffd\\ufffd") == 0);
+
+    /* A PE section name a hostile module could choose. */
+    AC_CHECK(ac_json_escape("a\"\x01\xff", output, sizeof(output)));
+    AC_CHECK(strcmp(output, "a\\\"\\u0001\\ufffd") == 0);
+
+    /* Never splits a sequence or a replacement when the output is short. */
+    AC_CHECK(!ac_json_escape("abcde\xe2\x82\xac", small, sizeof(small)));
+    AC_CHECK(strcmp(small, "abcde") == 0);
+    AC_CHECK(!ac_json_escape("ab\xff", small, sizeof(small)));
+    AC_CHECK(strcmp(small, "ab") == 0);
+}
+
 static void test_fnv1a(void)
 {
     AC_CHECK(ac_fnv1a64("", 0) == 0xcbf29ce484222325ull);
@@ -1219,6 +1253,7 @@ static const AcPortableTestCase g_test_cases[] = {
     {"sha256_vectors", test_sha256_vectors},
     {"sha256_streaming", test_sha256_streaming},
     {"json_escaping", test_json_escaping},
+    {"json_escaping_utf8", test_json_escaping_utf8},
     {"fnv1a", test_fnv1a},
     {"range_index", test_range_index},
     {"range_index_merges_overlaps", test_range_index_merges_overlaps},

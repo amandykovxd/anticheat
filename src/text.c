@@ -3,6 +3,54 @@
 #include <stdio.h>
 #include <string.h>
 
+/*
+ * Returns the length of the well-formed UTF-8 sequence at text (2 to 4), or 0
+ * when the bytes are not well-formed: a stray continuation byte, a truncated
+ * sequence, an overlong encoding, a surrogate, or a value above U+10FFFF.
+ * Stops at the first byte that is not a continuation byte, so it never reads
+ * past the terminating NUL.
+ */
+static size_t ac_utf8_sequence_length(const unsigned char *text)
+{
+    const unsigned char lead = text[0];
+    size_t length;
+    uint32_t code_point;
+    uint32_t minimum;
+    size_t index;
+
+    if (lead >= 0xc2u && lead <= 0xdfu) {
+        length = 2;
+        code_point = lead & 0x1fu;
+        minimum = 0x80u;
+    } else if (lead >= 0xe0u && lead <= 0xefu) {
+        length = 3;
+        code_point = lead & 0x0fu;
+        minimum = 0x800u;
+    } else if (lead >= 0xf0u && lead <= 0xf4u) {
+        length = 4;
+        code_point = lead & 0x07u;
+        minimum = 0x10000u;
+    } else {
+        return 0;
+    }
+    for (index = 1; index < length; ++index) {
+        if ((text[index] & 0xc0u) != 0x80u) {
+            return 0;
+        }
+        code_point = (code_point << 6u) | (text[index] & 0x3fu);
+    }
+    if (code_point < minimum || code_point > 0x10ffffu ||
+        (code_point >= 0xd800u && code_point <= 0xdfffu)) {
+        return 0;
+    }
+    return length;
+}
+
+/*
+ * Escapes text for a JSON string value. Ill-formed UTF-8 is replaced with
+ * U+FFFD, one replacement per rejected byte, so hostile names taken from PE
+ * headers, procfs or the file system always yield a valid JSON document.
+ */
 bool ac_json_escape(const char *input, char *output, size_t output_capacity)
 {
     size_t in_index = 0;
@@ -40,6 +88,26 @@ bool ac_json_escape(const char *input, char *output, size_t output_capacity)
             }
             memcpy(output + out_index, escape, escape_length);
             out_index += escape_length;
+        } else if (ch >= 0x80u) {
+            const size_t sequence_length = ac_utf8_sequence_length(
+                (const unsigned char *)input + in_index - 1u);
+
+            if (sequence_length == 0) {
+                if (out_index + 6u >= output_capacity) {
+                    complete = false;
+                    break;
+                }
+                memcpy(output + out_index, "\\ufffd", 6u);
+                out_index += 6u;
+            } else {
+                if (out_index + sequence_length >= output_capacity) {
+                    complete = false;
+                    break;
+                }
+                memcpy(output + out_index, input + in_index - 1u, sequence_length);
+                out_index += sequence_length;
+                in_index += sequence_length - 1u;
+            }
         } else if (ch < 0x20u || ch == 0x7fu) {
             if (out_index + 6u >= output_capacity) {
                 complete = false;
