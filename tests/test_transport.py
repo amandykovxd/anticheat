@@ -1237,6 +1237,15 @@ class ReceiverConnectionLimitTests(_ReceiverServerFixture):
         self.read_until_closed(connection)
         self.assertLess(time.monotonic() - started, 3)
 
+    def test_bind_does_not_resolve_the_host_name(self) -> None:
+        # socket.getfqdn() can block for seconds on some hosts; binding must
+        # not depend on reverse DNS.
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("getfqdn called")):
+            server = self.start_server()
+        self.assertEqual(server.server_name, "127.0.0.1")
+        status, _ = self.request("GET", "/healthz", None)
+        self.assertEqual(status, HTTPStatus.OK)
+
     def test_invalid_limits_are_rejected(self) -> None:
         store = ReceiverStore(":memory:")
         with self.assertRaises(ValueError):

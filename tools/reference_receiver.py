@@ -13,6 +13,7 @@ import secrets
 import sqlite3
 import ssl
 import socket
+import socketserver
 import sys
 import threading
 import time
@@ -1375,6 +1376,16 @@ class ReceiverHttpServer(ThreadingHTTPServer):
         with self._counter_lock:
             setattr(self, name, getattr(self, name) + 1)
 
+    def server_bind(self) -> None:
+        # HTTPServer.server_bind resolves the host with socket.getfqdn(), a
+        # reverse DNS lookup that can block for many seconds (notably on
+        # macOS runners) before the receiver accepts anything. The name is
+        # only used for logging, so keep the literal address instead.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = port
+
     def handle_error(self, request: Any, client_address: Any) -> None:
         # A client that disconnects, or whose connection reached its lifetime,
         # is routine for an Internet-facing receiver: log it without a trace.
@@ -1863,7 +1874,10 @@ def main() -> int:
     )
 
     scheme = "http" if arguments.allow_insecure_http and not arguments.cert else "https"
-    print(f"receiver listening on {scheme}://{arguments.listen}:{arguments.port}")
+    print(
+        f"receiver listening on {scheme}://{arguments.listen}:{server.server_port}",
+        flush=True,
+    )
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
