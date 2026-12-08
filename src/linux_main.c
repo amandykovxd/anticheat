@@ -399,6 +399,10 @@ static void ac_linux_scan_maps(
         if (permissions[2] != 'x') {
             continue;
         }
+        /* %n is left untouched if the trailing fields did not match. */
+        if (consumed <= 0 || (size_t)consumed > strlen(line)) {
+            continue;
+        }
         mapping = line + consumed;
         while (*mapping == ' ' || *mapping == '\t') {
             ++mapping;
