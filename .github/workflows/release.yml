@@ -1,0 +1,216 @@
+name: release
+
+# Builds the release packages from a tag with the same jobs as build-and-test,
+# then publishes them with SHA256SUMS, a Sigstore bundle per file and SLSA
+# build provenance (multiple.intoto.jsonl). A release that does not exist yet
+# is created as a draft; publish it by hand after review.
+#
+# To run it again for an existing tag, dispatch it ON the tag so that the
+# build, the signatures and the provenance all name the same ref:
+#   gh workflow run release.yml --ref vX.Y.Z -f tag=vX.Y.Z
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to release. Must equal the ref the workflow runs on.
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: resolve tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+
+    steps:
+      - name: Check the tag matches the ref being built
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            tag="$INPUT_TAG"
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
+          if ! printf '%s' "$tag" |
+            grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+            echo "::error::'$tag' is not a release tag (vMAJOR.MINOR.PATCH)"
+            exit 1
+          fi
+          if [ "$GITHUB_REF" != "refs/tags/$tag" ]; then
+            echo "::error::The workflow runs on $GITHUB_REF, not refs/tags/$tag. Dispatch it with --ref $tag."
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build
+    needs: resolve
+    uses: ./.github/workflows/windows-build.yml
+    permissions:
+      contents: read
+
+  package:
+    name: package release assets
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      hashes: ${{ steps.hash.outputs.hashes }}
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+
+      - name: Zip each package
+        run: |
+          set -euo pipefail
+          mkdir dist
+          dist="$PWD/dist"
+          for name in \
+            AcTelemetry-unsigned-x64 \
+            anticheat-x64 \
+            anticheat-Win32 \
+            anticheat-macos \
+            anticheat-linux-x64; do
+            if [ ! -d "artifacts/$name" ]; then
+              echo "::error::Build artifact $name is missing"
+              exit 1
+            fi
+            (cd "artifacts/$name" && zip -X -q -r "$dist/$name.zip" .)
+          done
+
+      - name: Write SHA256SUMS and provenance subjects
+        id: hash
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum -- *.zip > SHA256SUMS
+          cat SHA256SUMS
+          echo "hashes=$(sha256sum -- *.zip SHA256SUMS | base64 -w0)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dist
+          path: dist
+          if-no-files-found: error
+
+  provenance:
+    name: SLSA provenance
+    needs: package
+    permissions:
+      actions: read # Read the workflow run to describe the build.
+      id-token: write # Sign the provenance with Sigstore.
+      contents: write # Required by the generator's (unused) release upload job.
+    # Reusable workflows must be referenced by tag, not SHA: the generator
+    # verifies its own ref when it runs.
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0
+    with:
+      base64-subjects: ${{ needs.package.outputs.hashes }}
+      provenance-name: multiple.intoto.jsonl
+      upload-assets: false
+
+  sign:
+    name: sigstore signatures
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write # Keyless signing certificate from Fulcio.
+
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign and verify each asset
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          identity="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}"
+          mkdir ../signatures
+          for asset in *.zip SHA256SUMS; do
+            cosign sign-blob --yes --bundle "../signatures/$asset.sigstore.json" "$asset"
+            cosign verify-blob \
+              --bundle "../signatures/$asset.sigstore.json" \
+              --certificate-identity "$identity" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              "$asset"
+          done
+
+      - name: Upload signatures
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-signatures
+          path: signatures
+          if-no-files-found: error
+
+  publish:
+    name: publish GitHub release
+    needs: [resolve, package, provenance, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # Create the release and upload its assets.
+
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: upload
+
+      - name: Download signatures
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-signatures
+          path: upload
+
+      - name: Download provenance
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.provenance.outputs.provenance-name }}
+          path: upload
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        working-directory: upload
+        run: |
+          set -euo pipefail
+          ls -l
+          files=(*.zip SHA256SUMS *.sigstore.json multiple.intoto.jsonl)
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" --clobber "${files[@]}"
+          else
+            gh release create "$TAG" \
+              --draft \
+              --verify-tag \
+              --title "$TAG" \
+              --notes "Built, signed and attested by the release workflow. See the \"Verifying releases\" section of SECURITY.md." \
+              "${files[@]}"
+          fi

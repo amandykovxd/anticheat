@@ -1,0 +1,109 @@
+name: sign-existing-release
+
+# Attaches a Sigstore bundle (<asset>.sigstore.json) to each asset of a release
+# that was published before release.yml existed. It adds signatures only, not
+# SLSA provenance: this workflow did not build those files, so it can attest
+# only that it signed the exact bytes it downloaded from the release.
+#
+#   gh workflow run sign-existing-release.yml --ref main -f tag=v0.5.0
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of the existing GitHub release to sign.
+        required: true
+        type: string
+
+concurrency:
+  group: sign-existing-release-${{ github.event.inputs.tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sign:
+    name: sign release assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # Upload the bundles to the release.
+      id-token: write # Keyless signing certificate from Fulcio.
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+
+    steps:
+      - name: Check the tag and the release
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$TAG" |
+            grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+            echo "::error::'$TAG' is not a release tag (vMAJOR.MINOR.PATCH)"
+            exit 1
+          fi
+          gh release view "$TAG" --json tagName,isDraft,publishedAt
+
+      - name: Download the release assets
+        run: |
+          set -euo pipefail
+          mkdir assets
+          gh release download "$TAG" --dir assets
+          ls -l assets
+
+      - name: Verify against SHA256SUMS if the release has one
+        working-directory: assets
+        run: |
+          set -euo pipefail
+          if [ -f SHA256SUMS ]; then
+            sha256sum --check --strict SHA256SUMS
+          else
+            echo "The release has no SHA256SUMS; signing the assets as downloaded."
+          fi
+          {
+            echo "### SHA-256 of the assets signed for $TAG"
+            echo '```'
+            sha256sum -- *
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign and verify each asset
+        working-directory: assets
+        run: |
+          set -euo pipefail
+          identity="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/sign-existing-release.yml@${GITHUB_REF}"
+          mkdir ../signatures
+          for asset in *; do
+            case "$asset" in
+              *.sig | *.asc | *.minisig | *.sign | *.sigstore | *.sigstore.json | *.intoto.jsonl)
+                continue
+                ;;
+            esac
+            if [ -e "$asset.sigstore.json" ]; then
+              echo "$asset already has a Sigstore bundle; leaving it unchanged."
+              continue
+            fi
+            cosign sign-blob --yes --bundle "../signatures/$asset.sigstore.json" "$asset"
+            cosign verify-blob \
+              --bundle "../signatures/$asset.sigstore.json" \
+              --certificate-identity "$identity" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              "$asset"
+          done
+
+      - name: Upload the bundles to the release
+        working-directory: signatures
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          bundles=(*.sigstore.json)
+          if [ "${#bundles[@]}" -eq 0 ]; then
+            echo "Nothing new to upload."
+            exit 0
+          fi
+          gh release upload "$TAG" "${bundles[@]}"
