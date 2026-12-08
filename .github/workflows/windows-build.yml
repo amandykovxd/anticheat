@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  # release.yml calls this workflow to build the release packages from a tag.
+  # A called workflow runs in the caller's context (github.workflow and
+  # github.ref are the caller's), so its concurrency group below does not
+  # collide with push or pull_request runs.
+  workflow_call:
 
 concurrency:
   group: build-and-test-${{ github.workflow }}-${{ github.ref }}

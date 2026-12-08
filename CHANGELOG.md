@@ -20,6 +20,12 @@ that made the change.
 
 ### Added
 
+- **Signed releases with build provenance.** The new `release` workflow builds
+  the packages from a `v*` tag and attaches `SHA256SUMS`, a Sigstore bundle
+  per file and SLSA provenance (`multiple.intoto.jsonl`); new releases start
+  as drafts. `sign-existing-release` adds Sigstore bundles (no provenance) to
+  releases published before it. SECURITY.md explains how to verify both
+  ([#60](https://github.com/amandykovxd/anticheat/pull/60)).
 - `tools/demo.py` runs the whole pipeline (fixture, collector, shipper,
   receiver, verifier) on macOS or Linux in about five minutes. CTest runs it
   as `*.demo_end_to_end` ([#55](https://github.com/amandykovxd/anticheat/pull/55)).
