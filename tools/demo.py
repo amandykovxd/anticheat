@@ -34,8 +34,7 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
+import http.client
 from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -82,15 +81,17 @@ def _free_port() -> int:
 def _http(
     port: int, path: str, token: Optional[str] = None
 ) -> "tuple[int, Dict[str, Any]]":
-    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}")
-    if token is not None:
-        request.add_header("Authorization", f"Bearer {token}")
+    # http.client talks to loopback directly; urllib would consult the
+    # system proxy configuration, which differs between machines.
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    headers = {} if token is None else {"Authorization": f"Bearer {token}"}
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
-            return response.status, json.loads(response.read())
-    except urllib.error.HTTPError as error:
-        with error:
-            return error.code, json.loads(error.read() or b"{}")
+        connection.request("GET", path, headers=headers)
+        response = connection.getresponse()
+        body = response.read()
+        return response.status, json.loads(body or b"{}")
+    finally:
+        connection.close()
 
 
 def _stop(process: Optional["subprocess.Popen[Any]"]) -> None:
@@ -126,6 +127,10 @@ class Demo:
         self.environment[ENDPOINT_TOKEN_ENV] = self.endpoint_token
         self.environment[OPERATOR_TOKEN_ENV] = self.operator_token
         self.environment["PYTHONDONTWRITEBYTECODE"] = "1"
+        # The shipper uses urllib, which honours proxy settings; loopback
+        # traffic in this demo must never go through a proxy.
+        for name in ("NO_PROXY", "no_proxy"):
+            self.environment[name] = "127.0.0.1,localhost"
         self.log_path = workspace / "events.jsonl"
         self.receiver: Optional["subprocess.Popen[Any]"] = None
         self.fixture: Optional["subprocess.Popen[str]"] = None
@@ -149,6 +154,7 @@ class Demo:
                 self.receiver = subprocess.Popen(
                     [
                         sys.executable,
+                        "-u",
                         str(TOOLS / "reference_receiver.py"),
                         "--database", str(self.workspace / "receiver.sqlite3"),
                         "--listen", "127.0.0.1",
@@ -168,12 +174,18 @@ class Demo:
                     status, body = _http(self.port, "/healthz")
                     if status == 200 and body.get("status") == "ok":
                         return
-                except (OSError, ValueError):
+                except (OSError, ValueError, http.client.HTTPException):
                     pass
                 time.sleep(0.1)
             # Most likely another process took the port between probe and bind.
+            exit_code = self.receiver.poll()
             _stop(self.receiver)
             self.receiver = None
+            with open(receiver_log, "ab") as output:
+                output.write(
+                    f"[demo] attempt on port {self.port} failed; "
+                    f"receiver exit code {exit_code}\n".encode()
+                )
         raise DemoError(f"receiver did not become healthy:\n{_tail(receiver_log)}")
 
     # Fixture and collector --------------------------------------------------
