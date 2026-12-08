@@ -30,9 +30,11 @@ jobs:
 
       - name: Execute Driver Verifier phase
         shell: pwsh
+        env:
+          AC_VERIFIER_PHASE: ${{ inputs.phase }}
         run: |
           .\tools\windows\Invoke-DriverVerifier.ps1 `
-            -Action '${{ inputs.phase }}' `
+            -Action $env:AC_VERIFIER_PHASE `
             -DriverName AcTelemetry.sys `
             -EvidenceDirectory out\driver-verifier
 

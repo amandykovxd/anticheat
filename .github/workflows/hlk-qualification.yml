@@ -28,12 +28,23 @@ jobs:
 
       - name: Run HLK project
         shell: pwsh
+        # Inputs reach the script through the environment, never through
+        # template expansion into the script text.
+        env:
+          AC_PROJECT_DEFINITION: ${{ inputs.project_definition }}
+          AC_EXPECTED_PACKAGE: ${{ inputs.expected_package }}
         run: |
+          if ([IO.Path]::GetExtension($env:AC_PROJECT_DEFINITION) -ne '.pdef') {
+            throw 'project_definition must name a .pdef file'
+          }
+          if ([IO.Path]::GetExtension($env:AC_EXPECTED_PACKAGE) -ne '.hlkx') {
+            throw 'expected_package must name a .hlkx file'
+          }
           .\tools\windows\Invoke-HlkQualification.ps1 `
-            -ProjectDefinition '${{ inputs.project_definition }}' `
-            -ExpectedPackage '${{ inputs.expected_package }}' `
+            -ProjectDefinition $env:AC_PROJECT_DEFINITION `
+            -ExpectedPackage $env:AC_EXPECTED_PACKAGE `
             -EvidenceDirectory out\hlk
-          Copy-Item '${{ inputs.expected_package }}' out\hlk\AcTelemetry.hlkx
+          Copy-Item -LiteralPath $env:AC_EXPECTED_PACKAGE out\hlk\AcTelemetry.hlkx
 
       - name: Upload HLK evidence
         if: always()
