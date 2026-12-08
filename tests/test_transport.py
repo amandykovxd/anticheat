@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import os
 import select
 import shutil
 import socket
@@ -37,6 +38,7 @@ from correlation_rules import CorrelationError  # noqa: E402
 from telemetry_shipper import (  # noqa: E402
     ReceiverClient,
     RemoteRejectedError,
+    SourceGapError,
     SpoolLimitError,
     TelemetryShipper,
     TransportSpool,
@@ -892,11 +894,14 @@ class SpoolTests(unittest.TestCase):
 
     @staticmethod
     def _patched_identity(device: int | None, inode_offset: int, inode: int | None = None) -> Any:
-        """Patch Path.stat so file identities are deterministic across hosts."""
-        real_stat = Path.stat
+        """Patch os.fstat so file identities are deterministic across hosts.
 
-        def patched(path: Path, *arguments: Any, **keywords: Any) -> Any:
-            status = real_stat(path, *arguments, **keywords)
+        The shipper takes identities from the opened descriptor (issue #36).
+        """
+        real_fstat = os.fstat
+
+        def patched(descriptor: int) -> Any:
+            status = real_fstat(descriptor)
             return SimpleNamespace(
                 st_dev=status.st_dev if device is None else device,
                 st_ino=(status.st_ino if inode is None else inode) + inode_offset,
@@ -904,7 +909,7 @@ class SpoolTests(unittest.TestCase):
                 st_mode=status.st_mode,
             )
 
-        return mock.patch.object(Path, "stat", patched)
+        return mock.patch.object(os, "fstat", patched)
 
     def test_wide_windows_file_ids_are_tracked_exactly(self) -> None:
         # Python 3.12+ on Windows reports 128-bit ReFS file IDs through st_ino.
@@ -1009,6 +1014,181 @@ class SpoolTests(unittest.TestCase):
         assert session is not None
         remote = receiver.session_status(session["server_session_id"])
         self.assertEqual(remote["last_event_seq"], 8)
+
+
+class SpoolRotationGenerationTests(unittest.TestCase):
+    """Issues #35 and #36: rotated generations and the stat/open race."""
+
+    GENERATIONS = 4
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        # Resolved, because the spool resolves its source path and the open
+        # hooks below match on it (/var is a link to /private/var on macOS).
+        self.directory = Path(self.temporary.name).resolve()
+        self.log = self.directory / "events.jsonl"
+        self.database = self.directory / "spool.sqlite3"
+
+    def _generation(self, index: int) -> Path:
+        return Path(f"{self.log}.{index}")
+
+    def _rotate(self, records: list[bytes]) -> None:
+        """Shift generations upward like ac_logger_rotate_locked in src/log.c."""
+        self._generation(self.GENERATIONS).unlink(missing_ok=True)
+        for index in range(self.GENERATIONS, 1, -1):
+            self._generation(index).unlink(missing_ok=True)
+            if self._generation(index - 1).exists():
+                self._generation(index - 1).rename(self._generation(index))
+        self._generation(1).unlink(missing_ok=True)
+        self.log.rename(self._generation(1))
+        self.log.write_bytes(b"".join(record + b"\n" for record in records))
+
+    def _append(self, records: list[bytes]) -> None:
+        with self.log.open("ab") as handle:
+            handle.write(b"".join(record + b"\n" for record in records))
+
+    def _spool(self) -> TransportSpool:
+        return TransportSpool(self.database, self.log, "collector", 1024 * 1024, 3600)
+
+    def _ingest(self, spool: TransportSpool, batch_records: int = 8) -> Any:
+        return spool.ingest_available(
+            batch_records=batch_records, batch_bytes=64 * 1024
+        )
+
+    def _deliver(self, spool: TransportSpool) -> tuple[list[str], dict[str, Any]]:
+        receiver = ReceiverStore(self.directory / "receiver.sqlite3")
+        delivered: list[str] = []
+
+        class RecordingClient(DirectStoreClient):
+            def request(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+                response = super().request(path, payload)
+                if path.endswith("/batches"):
+                    delivered.extend(payload["records"])
+                return response
+
+        shipper = TelemetryShipper(spool, RecordingClient(receiver))
+        shipper.flush(heartbeat=False)
+        self.assertEqual(spool.pending_count(), 0)
+        session = spool.heartbeat_candidate(force=True)
+        assert session is not None
+        return delivered, receiver.session_status(session["server_session_id"])
+
+    @staticmethod
+    def _open_hook(hooks: dict[Path, list[Any]]) -> Any:
+        """Before the Nth read-open of a path, run the Nth entry of its list
+        (None runs nothing). This stands in for a rotation by the collector
+        between the shipper's lookups and its open."""
+        real_open = Path.open
+
+        def patched(path: Path, mode: str = "r", *arguments: Any, **keywords: Any) -> Any:
+            pending = hooks.get(path) if mode == "rb" else None
+            hook = pending.pop(0) if pending else None
+            if hook is not None:
+                hook()
+            return real_open(path, mode, *arguments, **keywords)
+
+        return mock.patch.object(Path, "open", patched)
+
+    def test_three_rotations_while_stopped_deliver_every_record_in_order(self) -> None:
+        _, records = make_session_records(11)
+        self.log.write_bytes(b"".join(record + b"\n" for record in records[:2]))
+        first = self._ingest(self._spool())
+        self.assertEqual(first.records, 2)
+
+        # The shipper is stopped. The collector finishes events.jsonl (the
+        # cursor stays mid-file), then rotates three times; the chain
+        # continues across every generation.
+        self._append(records[2:3])
+        self._rotate(records[3:5])
+        self._rotate(records[5:8])
+        self._rotate(records[8:11])
+        self.assertTrue(self._generation(3).exists())
+        self.assertFalse(self._generation(4).exists())
+
+        restarted = self._spool()
+        second = self._ingest(restarted, batch_records=2)
+        self.assertEqual(second.records, 9)
+        self.assertTrue(second.at_end)
+
+        delivered, remote = self._deliver(restarted)
+        self.assertEqual(delivered, [record.decode("utf-8") for record in records])
+        self.assertEqual(remote["last_event_seq"], 11)
+        self.assertEqual(remote["chain_head"], json.loads(records[-1])["chain"])
+
+    def test_rotation_between_stat_and_open_does_not_misread(self) -> None:
+        _, records = make_session_records(6)
+        self.log.write_bytes(b"".join(record + b"\n" for record in records[:2]))
+        spool = self._spool()
+        self.assertEqual(self._ingest(spool).records, 2)
+        self._append(records[2:4])
+
+        # The old code took identity and size from a stat of the path and
+        # then reopened it; rotating in between applied the old offset to
+        # the new live file.
+        hooks = {self.log: [lambda: self._rotate(records[4:6])]}
+        with self._open_hook(hooks):
+            result = self._ingest(spool)
+
+        self.assertEqual(hooks[self.log], [])
+        self.assertEqual(result.records, 4)
+        self.assertTrue(result.at_end)
+        delivered, remote = self._deliver(spool)
+        self.assertEqual(delivered, [record.decode("utf-8") for record in records])
+        self.assertEqual(remote["last_event_seq"], 6)
+
+    def test_rotation_while_advancing_to_the_next_generation(self) -> None:
+        _, records = make_session_records(6)
+        self.log.write_bytes(b"".join(record + b"\n" for record in records[:2]))
+        spool = self._spool()
+        self.assertEqual(self._ingest(spool).records, 2)
+        self._rotate(records[2:4])
+
+        # The cursor finishes .1 and opens the live file as its successor,
+        # but a rotation moves .1 to .2 at that moment. The live file it
+        # opened is no longer the successor of the finished file. The first
+        # open of the live file is the cursor lookup, the second the
+        # successor.
+        hooks = {self.log: [None, lambda: self._rotate(records[4:6])]}
+        with self._open_hook(hooks):
+            result = self._ingest(spool)
+
+        self.assertEqual(hooks[self.log], [])
+        self.assertEqual(result.records, 4)
+        delivered, remote = self._deliver(spool)
+        self.assertEqual(delivered, [record.decode("utf-8") for record in records])
+        self.assertEqual(remote["last_event_seq"], 6)
+
+    def test_transient_miss_is_retried_before_reporting_a_gap(self) -> None:
+        _, records = make_session_records(4)
+        self.log.write_bytes(b"".join(record + b"\n" for record in records[:2]))
+        spool = self._spool()
+        self.assertEqual(self._ingest(spool).records, 2)
+        self._append(records[2:4])
+        self._rotate([])
+
+        def unbound() -> None:
+            # The name is briefly unbound in the middle of a rotation.
+            raise FileNotFoundError(str(self._generation(1)))
+
+        hooks = {self._generation(1): [unbound]}
+        with self._open_hook(hooks):
+            result = self._ingest(spool)
+        self.assertEqual(hooks[self._generation(1)], [])
+        self.assertEqual(result.records, 2)
+        self.assertTrue(result.at_end)
+
+    def test_generation_beyond_retention_is_still_a_gap(self) -> None:
+        _, records = make_session_records(4)
+        self.log.write_bytes(b"".join(record + b"\n" for record in records[:2]))
+        spool = self._spool()
+        self.assertEqual(self._ingest(spool).records, 2)
+        self._append(records[2:3])
+        self._rotate(records[3:4])
+        self._generation(1).unlink()
+
+        with self.assertRaises(SourceGapError):
+            self._ingest(spool)
 
 
 class HttpAuthenticationTests(unittest.TestCase):
