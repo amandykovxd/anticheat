@@ -139,8 +139,34 @@ retains every transition in `session_transitions`.
 | `restart_budget_exhausted` | watchdog | Local restart limit was reached. |
 
 Terminal transitions are idempotent only when state and reason match. Once a
-session is terminal, the receiver rejects new batches and heartbeats. Network
-failures leave the notification in a mode-0600 durable queue for retry.
+session is terminal, the receiver rejects new batches and heartbeats.
+
+### Queued terminal notices
+
+Terminal notices are kept in the `pending_terminal` list of the mode-0600
+state file until they are resolved. On service start the supervisor queues a
+`collector_loss` notice for the previous active session, launches both roles,
+and only then tries to deliver the queue. A notice that cannot be delivered
+never stops startup or supervision:
+
+- **Accepted** (2xx): the notice is removed and the session is recorded in
+  `terminal_sessions`.
+- **Already terminal** (HTTP 409 with `terminal_transition_conflict` or
+  `session_terminal`): the receiver has already classified the session, for
+  example as `heartbeat_timeout` after a long watchdog outage. The notice is
+  removed, the session is recorded as terminal, and the outcome is logged.
+- **Any other failure** (network error, 5xx, or another 4xx such as an
+  authentication or validation rejection): the notice stays queued. The item
+  records `attempts`, `last_error` and `next_attempt_ms`, and a line is written
+  to the supervisor's stderr. Retries from the
+  poll loop use exponential backoff starting at 1 s and capped at 5 minutes.
+  Service start and orderly shutdown make one attempt regardless of backoff.
+
+A permanent rejection other than 409 is therefore retried indefinitely at the
+capped interval; operators should alert on a growing `attempts` value or the
+repeated log line and correct the credential or configuration. The
+`--terminal-only` path used by the update and uninstall scripts is unchanged
+and still exits nonzero when the receiver rejects the notice.
 
 ## Verification
 
@@ -151,5 +177,5 @@ python -m unittest -v tests/test_watchdog.py
 ```
 
 The tests cover process identity, collector and shipper failure, successful
-target exit, orderly shutdown, service restart, receiver outage recovery, log
-deletion, restart exhaustion, and fresh attestation argument replacement.
+target exit, orderly shutdown, service restart, receiver outage recovery, delivery of a
+queued notice for an already expired session, retry backoff, log deletion, restart exhaustion, and fresh attestation argument replacement.

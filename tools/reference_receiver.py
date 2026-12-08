@@ -13,13 +13,15 @@ import secrets
 import sqlite3
 import ssl
 import socket
+import socketserver
 import sys
 import threading
 import time
+import traceback
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from transport_common import (
     CHAIN_ALGORITHM,
@@ -42,6 +44,8 @@ MAX_REQUEST_BYTES = 8 * 1024 * 1024
 # An unauthenticated request body is drained only up to this size, so that the
 # client still reads the 401; anything larger closes the connection unread.
 MAX_UNAUTHENTICATED_DRAIN_BYTES = 64 * 1024
+# Seconds a client should wait before retrying after a database failure.
+STORAGE_RETRY_AFTER_SECONDS = 5
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 15.0
 DEFAULT_CONNECTION_LIFETIME_SECONDS = 120.0
 DEFAULT_MAX_CONNECTIONS = 64
@@ -107,6 +111,11 @@ class ReceiverError(RuntimeError):
         self.code = code
         self.message = message
         self.details = details or {}
+
+
+def _reject_json_constant(name: str) -> Any:
+    """Reject the non-standard NaN, Infinity and -Infinity JSON literals."""
+    raise ValueError(f"JSON constant {name} is not allowed")
 
 
 def _now_ms() -> int:
@@ -1375,6 +1384,16 @@ class ReceiverHttpServer(ThreadingHTTPServer):
         with self._counter_lock:
             setattr(self, name, getattr(self, name) + 1)
 
+    def server_bind(self) -> None:
+        # HTTPServer.server_bind resolves the host with socket.getfqdn(), a
+        # reverse DNS lookup that can block for many seconds (notably on
+        # macOS runners) before the receiver accepts anything. The name is
+        # only used for logging, so keep the literal address instead.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = port
+
     def handle_error(self, request: Any, client_address: Any) -> None:
         # A client that disconnects, or whose connection reached its lifetime,
         # is routine for an Internet-facing receiver: log it without a trace.
@@ -1385,8 +1404,18 @@ class ReceiverHttpServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
     def service_actions(self) -> None:
-        """Expire missed heartbeat deadlines on every server poll cycle."""
-        self.store.expire_sessions()
+        """Expire missed heartbeat deadlines on every server poll cycle.
+
+        A failure here, such as ``database is locked`` after the busy timeout
+        or a full disk, is logged and retried on the next poll. Letting it
+        propagate would stop ``serve_forever`` and the receiver with it.
+        """
+        try:
+            self.store.expire_sessions()
+        except Exception as error:  # noqa: BLE001 - keep the server serving
+            sys.stderr.write(
+                f"heartbeat expiry failed; retrying on the next poll: {error!r}\n"
+            )
 
     def process_request(self, request: Any, client_address: Any) -> None:
         # Runs on the accept thread: it must never block on a client.
@@ -1443,17 +1472,27 @@ class ReceiverRequestHandler(BaseHTTPRequestHandler):
             % (self.address_string(), self.log_date_time_string(), format_string % args)
         )
 
-    def _write_json(self, status: int, value: dict[str, Any]) -> None:
+    def _write_json(
+        self,
+        status: int,
+        value: dict[str, Any],
+        headers: dict[str, str] | None = None,
+    ) -> None:
         body = canonical_json(value)
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for name, header_value in (headers or {}).items():
+            self.send_header(name, header_value)
+        self._response_started = True
         self.end_headers()
         self.wfile.write(body)
 
-    def _write_error(self, error: ReceiverError) -> None:
+    def _write_error(
+        self, error: ReceiverError, headers: dict[str, str] | None = None
+    ) -> None:
         self._write_json(
             error.status,
             {
@@ -1463,7 +1502,68 @@ class ReceiverRequestHandler(BaseHTTPRequestHandler):
                     "details": error.details,
                 }
             },
+            headers,
         )
+
+    def _respond_to_failure(self, route: Callable[[], None]) -> None:
+        """Run a route and map any failure it raises to an HTTP response.
+
+        Without this, an exception that is not a ReceiverError would close the
+        connection with no response, which the shipper retries as transient.
+        Connection errors still propagate: there is no client to answer.
+        """
+        self._response_started = False
+        try:
+            route()
+        except OSError:
+            raise
+        except sqlite3.Error as error:
+            sys.stderr.write(
+                f"{self.address_string()} - database error on {self.command} "
+                f"{self.path}: {error!r}\n"
+            )
+            self._write_failure(
+                ReceiverError(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    "storage_unavailable",
+                    "the receiver database is temporarily unavailable",
+                ),
+                {"Retry-After": str(STORAGE_RETRY_AFTER_SECONDS)},
+            )
+        except (ValueError, RecursionError) as error:
+            self._write_failure(
+                ReceiverError(
+                    HTTPStatus.BAD_REQUEST,
+                    "request_invalid",
+                    "request content cannot be processed",
+                    {"reason": type(error).__name__},
+                )
+            )
+        except Exception:  # noqa: BLE001 - answer the client, then log
+            self.log_error(
+                "unhandled error on %s %s:\n%s",
+                self.command,
+                self.path,
+                traceback.format_exc(),
+            )
+            self.close_connection = True
+            self._write_failure(
+                ReceiverError(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    "the receiver could not process the request",
+                )
+            )
+
+    def _write_failure(
+        self, error: ReceiverError, headers: dict[str, str] | None = None
+    ) -> None:
+        if self._response_started:
+            # Part of a response is already on the wire: a second one would
+            # corrupt the stream, so end the connection instead.
+            self.close_connection = True
+            return
+        self._write_error(error, headers)
 
     def _supplied_token_matches(self, token: str | None) -> bool:
         if token is None:
@@ -1534,18 +1634,34 @@ class ReceiverRequestHandler(BaseHTTPRequestHandler):
     def _read_request(self) -> dict[str, Any]:
         content_type = self.headers.get_content_type()
         if content_type != "application/json":
+            self.close_connection = True  # the body is left unread
             raise ReceiverError(
                 HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
                 "content_type_invalid",
                 "Content-Type must be application/json",
             )
+        supplied_length = self.headers.get("Content-Length")
+        if supplied_length is None:
+            self.close_connection = True
+            raise ReceiverError(
+                HTTPStatus.LENGTH_REQUIRED,
+                "content_length_required",
+                "Content-Length is required",
+            )
         try:
-            length = int(self.headers.get("Content-Length", "-1"))
+            length = int(supplied_length)
         except ValueError as error:
+            self.close_connection = True
             raise ReceiverError(
                 HTTPStatus.BAD_REQUEST, "content_length_invalid", "invalid Content-Length"
             ) from error
-        if length < 0 or length > MAX_REQUEST_BYTES:
+        if length < 0:
+            self.close_connection = True
+            raise ReceiverError(
+                HTTPStatus.BAD_REQUEST, "content_length_invalid", "invalid Content-Length"
+            )
+        if length > MAX_REQUEST_BYTES:
+            self.close_connection = True  # the body is left unread
             raise ReceiverError(
                 HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                 "request_too_large",
@@ -1561,8 +1677,12 @@ class ReceiverRequestHandler(BaseHTTPRequestHandler):
                 "request body was not received in time",
             ) from error
         try:
-            value = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            value = json.loads(
+                body.decode("utf-8"), parse_constant=_reject_json_constant
+            )
+        except (ValueError, RecursionError) as error:
+            # ValueError covers UnicodeDecodeError, JSONDecodeError and the
+            # NaN/Infinity rejection; RecursionError covers deep nesting.
             raise ReceiverError(
                 HTTPStatus.BAD_REQUEST, "json_invalid", "request body is not valid JSON"
             ) from error
@@ -1573,6 +1693,12 @@ class ReceiverRequestHandler(BaseHTTPRequestHandler):
         return value
 
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler contract
+        self._respond_to_failure(self._handle_get)
+
+    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler contract
+        self._respond_to_failure(self._handle_post)
+
+    def _handle_get(self) -> None:
         if self.path == "/healthz":
             self._write_json(HTTPStatus.OK, {"status": "ok"})
             return
@@ -1623,7 +1749,7 @@ class ReceiverRequestHandler(BaseHTTPRequestHandler):
         except ReceiverError as error:
             self._write_error(error)
 
-    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler contract
+    def _handle_post(self) -> None:
         operator = (
             self.path == "/v1/rules"
             or RULE_PROMOTE_PATH.fullmatch(self.path) is not None
@@ -1863,7 +1989,10 @@ def main() -> int:
     )
 
     scheme = "http" if arguments.allow_insecure_http and not arguments.cert else "https"
-    print(f"receiver listening on {scheme}://{arguments.listen}:{arguments.port}")
+    print(
+        f"receiver listening on {scheme}://{arguments.listen}:{server.server_port}",
+        flush=True,
+    )
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:

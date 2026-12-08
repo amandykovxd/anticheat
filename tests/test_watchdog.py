@@ -15,7 +15,10 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
+from telemetry_shipper import RemoteRejectedError  # noqa: E402
+
 from session_watchdog import (  # noqa: E402
+    NOTIFY_BACKOFF_BASE_MS,
     ProcessSpec,
     WatchdogError,
     WatchdogSupervisor,
@@ -73,6 +76,7 @@ class WatchdogSupervisorTests(unittest.TestCase):
         self.factory = FakeFactory()
         self.notifications: list[tuple[str, dict[str, Any]]] = []
         self.clock_value = 1_000_000
+        self.log_lines: list[str] = []
 
     @staticmethod
     def _digest(path: Path) -> str:
@@ -109,6 +113,7 @@ class WatchdogSupervisorTests(unittest.TestCase):
             restart_limit=restart_limit,
             process_factory=self.factory,
             clock=lambda: self.clock_value,
+            log=self.log_lines.append,
         )
 
     def test_collector_crash_is_terminal_and_restarted_with_identity(self) -> None:
@@ -205,10 +210,116 @@ class WatchdogSupervisorTests(unittest.TestCase):
         supervisor.poll_once()
         persisted = json.loads(self.state.read_text(encoding="utf-8"))
         self.assertEqual(len(persisted["pending_terminal"]), 1)
+        self.clock_value += NOTIFY_BACKOFF_BASE_MS
         supervisor.flush_notifications()
         self.assertEqual(len(self.notifications), 1)
         persisted = json.loads(self.state.read_text(encoding="utf-8"))
         self.assertEqual(persisted["pending_terminal"], [])
+
+    def _write_previous_session_state(self) -> None:
+        self.state.write_text(
+            json.dumps(
+                {
+                    "restart_timestamps_ms": [],
+                    "pending_terminal": [],
+                    "terminal_sessions": [],
+                    "active_session_id": self.session_id,
+                    "generation": 4,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def test_expired_session_conflict_does_not_block_startup(self) -> None:
+        self._write_previous_session_state()
+        calls: list[str] = []
+
+        def rejecting(session_id: str, request: dict[str, Any]) -> None:
+            del request
+            calls.append(session_id)
+            raise RemoteRejectedError(
+                409,
+                {
+                    "error": {
+                        "code": "terminal_transition_conflict",
+                        "message": "a terminal session cannot transition",
+                        "details": {"state": "heartbeat_timeout"},
+                    }
+                },
+            )
+
+        supervisor = self._supervisor(rejecting)
+        supervisor.start()
+        self.assertEqual(set(supervisor.processes), {"collector", "shipper"})
+        self.assertEqual(calls, [self.session_id])
+        persisted = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertEqual(persisted["pending_terminal"], [])
+        self.assertIn(self.session_id, persisted["terminal_sessions"])
+        self.assertTrue(
+            any("terminal_transition_conflict" in line for line in self.log_lines)
+        )
+        # A second service start must not resurrect or resend the notice.
+        supervisor.stop(mark_clean=False)
+        restarted = self._supervisor(rejecting)
+        restarted.start()
+        self.assertEqual(set(restarted.processes), {"collector", "shipper"})
+        self.assertEqual(calls, [self.session_id])
+
+    def test_undelivered_notice_is_retried_with_backoff_after_start(self) -> None:
+        self._write_previous_session_state()
+        failures = {"remaining": 2}
+
+        def flaky(session_id: str, request: dict[str, Any]) -> None:
+            if failures["remaining"] > 0:
+                failures["remaining"] -= 1
+                raise OSError("receiver unreachable")
+            self.notifications.append((session_id, request))
+
+        supervisor = self._supervisor(flaky)
+        supervisor.start()
+        self.assertEqual(set(supervisor.processes), {"collector", "shipper"})
+        persisted = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertEqual(len(persisted["pending_terminal"]), 1)
+        item = persisted["pending_terminal"][0]
+        self.assertEqual(item["attempts"], 1)
+        self.assertIn("receiver unreachable", item["last_error"])
+        self.assertEqual(
+            item["next_attempt_ms"], self.clock_value + NOTIFY_BACKOFF_BASE_MS
+        )
+        # Before the deadline the notifier is not called again.
+        supervisor.poll_once()
+        self.assertEqual(failures["remaining"], 1)
+        self.clock_value += NOTIFY_BACKOFF_BASE_MS
+        supervisor.poll_once()
+        self.assertEqual(failures["remaining"], 0)
+        persisted = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertEqual(persisted["pending_terminal"][0]["attempts"], 2)
+        self.assertEqual(
+            persisted["pending_terminal"][0]["next_attempt_ms"],
+            self.clock_value + 2 * NOTIFY_BACKOFF_BASE_MS,
+        )
+        self.clock_value += 2 * NOTIFY_BACKOFF_BASE_MS
+        supervisor.poll_once()
+        self.assertEqual(len(self.notifications), 1)
+        self.assertEqual(self.notifications[0][1]["state"], "collector_loss")
+        persisted = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertEqual(persisted["pending_terminal"], [])
+        self.assertIn(self.session_id, persisted["terminal_sessions"])
+
+    def test_other_rejection_stays_queued_without_aborting(self) -> None:
+        self._write_previous_session_state()
+
+        def unauthorized(session_id: str, request: dict[str, Any]) -> None:
+            del session_id, request
+            raise RemoteRejectedError(401, {"error": {"code": "unauthorized"}})
+
+        supervisor = self._supervisor(unauthorized)
+        supervisor.start()
+        self.assertEqual(set(supervisor.processes), {"collector", "shipper"})
+        persisted = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertEqual(len(persisted["pending_terminal"]), 1)
+        self.assertIn("HTTP 401", persisted["pending_terminal"][0]["last_error"])
+        self.assertNotIn(self.session_id, persisted["terminal_sessions"])
 
     def test_local_log_deletion_is_reported_as_shipper_loss(self) -> None:
         supervisor = self._supervisor()

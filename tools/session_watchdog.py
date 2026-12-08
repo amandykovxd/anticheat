@@ -28,6 +28,12 @@ ATTESTATION_PLACEHOLDERS = {
     "{nonce}": "nonce",
     "{session_id}": "session_id",
 }
+# Receiver error codes meaning the session is already terminal, so a queued
+# notice for it can never be accepted and is resolved rather than retried.
+ALREADY_TERMINAL_CODES = frozenset({"terminal_transition_conflict", "session_terminal"})
+NOTIFY_BACKOFF_BASE_MS = 1_000
+NOTIFY_BACKOFF_MAX_MS = 300_000
+MAX_NOTIFY_ERROR_LENGTH = 512
 
 
 class WatchdogError(RuntimeError):
@@ -101,6 +107,19 @@ def _authenticode_valid(path: Path) -> bool:
     return result.returncode == 0 and result.stdout.strip().lower() == "true"
 
 
+def _already_terminal(error: RemoteRejectedError) -> str | None:
+    """Return the receiver error code when it says the session is terminal."""
+    if error.status != 409 or not isinstance(error.response, dict):
+        return None
+    body = error.response.get("error")
+    code = body.get("code") if isinstance(body, dict) else None
+    return code if code in ALREADY_TERMINAL_CODES else None
+
+
+def _log_stderr(message: str) -> None:
+    print(f"watchdog: {message}", file=sys.stderr)
+
+
 def _spool_server_session(database: Path) -> str | None:
     if not database.exists():
         return None
@@ -136,6 +155,7 @@ class WatchdogSupervisor:
         process_factory: Callable[[tuple[str, ...]], ChildProcess] | None = None,
         argument_resolver: Callable[[str, tuple[str, ...]], tuple[str, ...]] | None = None,
         clock: Callable[[], int] = _now_ms,
+        log: Callable[[str], None] = _log_stderr,
     ) -> None:
         roles = {spec.role for spec in specs}
         if roles != {"collector", "shipper"} or len(specs) != 2:
@@ -152,6 +172,7 @@ class WatchdogSupervisor:
         self.process_factory = process_factory or self._spawn
         self.argument_resolver = argument_resolver or (lambda _role, argv: argv)
         self.clock = clock
+        self.log = log
         self.processes: dict[str, ManagedProcess] = {}
         self.state = self._load_state()
 
@@ -245,7 +266,9 @@ class WatchdogSupervisor:
             raise
         self._refresh_session()
         self._save_state()
-        self.flush_notifications()
+        # Delivery failures never abort startup: undeliverable notices stay
+        # queued and are retried with backoff from poll_once().
+        self.flush_notifications(force=True)
 
     def _refresh_session(self) -> str | None:
         session_id = self.session_resolver()
@@ -283,14 +306,27 @@ class WatchdogSupervisor:
             }
         )
 
-    def flush_notifications(self) -> None:
+    def flush_notifications(self, force: bool = False) -> None:
+        """Deliver queued terminal notices without ever raising on failure.
+
+        A notice is removed when the receiver accepts it or answers 409 with
+        an already-terminal code (for example after heartbeat expiry). Any
+        other failure, transient or a permanent 4xx, keeps it queued with
+        exponential backoff capped at NOTIFY_BACKOFF_MAX_MS and records the
+        error in the item and the log. ``force`` ignores the backoff deadline.
+        """
         pending = list(self.state.get("pending_terminal", []))
         remaining: list[dict[str, Any]] = []
         terminal = set(self.state.get("terminal_sessions", []))
+        now = self.clock()
         for item in pending:
+            session_id = item["session_id"]
+            if not force and int(item.get("next_attempt_ms", 0)) > now:
+                remaining.append(item)
+                continue
             try:
                 self.notifier(
-                    item["session_id"],
+                    session_id,
                     {
                         "state": item["state"],
                         "reason": item["reason"],
@@ -298,17 +334,41 @@ class WatchdogSupervisor:
                         "processes": item.get("processes", {}),
                     },
                 )
-            except (OSError, urllib.error.URLError):
+            except RemoteRejectedError as error:
+                code = _already_terminal(error)
+                if code is not None:
+                    self.log(
+                        f"receiver already holds session {session_id} as terminal "
+                        f"({code}); dropping queued {item['state']} notice"
+                    )
+                    terminal.add(session_id)
+                    continue
+                self._defer(item, now, error)
                 remaining.append(item)
                 continue
-            except RemoteRejectedError as error:
-                raise WatchdogError(
-                    f"receiver permanently rejected terminal state: {error}"
-                ) from error
-            terminal.add(item["session_id"])
+            except Exception as error:  # noqa: BLE001 - notifier is a network boundary
+                self._defer(item, now, error)
+                remaining.append(item)
+                continue
+            terminal.add(session_id)
         self.state["pending_terminal"] = remaining
         self.state["terminal_sessions"] = sorted(terminal)
         self._save_state()
+
+    def _defer(self, item: dict[str, Any], now: int, error: Exception) -> None:
+        attempts = int(item.get("attempts", 0)) + 1
+        delay = min(
+            NOTIFY_BACKOFF_MAX_MS,
+            NOTIFY_BACKOFF_BASE_MS * (1 << min(attempts - 1, 20)),
+        )
+        message = f"{type(error).__name__}: {error}"[:MAX_NOTIFY_ERROR_LENGTH]
+        item["attempts"] = attempts
+        item["next_attempt_ms"] = now + delay
+        item["last_error"] = message
+        self.log(
+            f"terminal notice for session {item['session_id']} not delivered "
+            f"(attempt {attempts}, retry in {delay} ms): {message}"
+        )
 
     def poll_once(self) -> str | None:
         self._refresh_session()
@@ -403,7 +463,7 @@ class WatchdogSupervisor:
                 "watchdog received an orderly shutdown request",
             )
             self._save_state()
-            self.flush_notifications()
+            self.flush_notifications(force=True)
         self._stop_children()
 
 
