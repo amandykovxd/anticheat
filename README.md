@@ -2,6 +2,7 @@
 
 [![build-and-test](https://github.com/amandykovxd/anticheat/actions/workflows/windows-build.yml/badge.svg)](https://github.com/amandykovxd/anticheat/actions/workflows/windows-build.yml)
 [![CodeQL](https://github.com/amandykovxd/anticheat/actions/workflows/codeql.yml/badge.svg)](https://github.com/amandykovxd/anticheat/actions/workflows/codeql.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/amandykovxd/anticheat/badge)](https://scorecard.dev/viewer/?uri=github.com/amandykovxd/anticheat)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4.svg)](#supported-configurations)
 [![Language: C11](https://img.shields.io/badge/language-C11-555555.svg)](CMakeLists.txt)
@@ -149,9 +150,9 @@ Linux builds register 41 cases: 32 portable cases, 3 Linux collector
 contracts, one suspicious-mapping test, one process-audit test, and the
 transport, manifest-signing, log-verifier, and watchdog suites.
 The transport CTest entry contains
-67 protocol, attestation, manifest-ledger, correlation, persistence,
+80 protocol, attestation, manifest-ledger, correlation, persistence,
 file-identity, tamper, authentication, rotation, and backpressure
-tests. The watchdog entry contains 11 process identity, restart, terminal-state,
+tests. The watchdog entry contains 14 process identity, restart, terminal-state,
 and failure-recovery tests. The log-verifier entry contains 7 malformed-record
 and chain-digest tests for `tools/verify_log.py`.
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import io
 import json
 import os
 import select
@@ -30,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from reference_receiver import (  # noqa: E402
+    MAX_REQUEST_BYTES,
     ReceiverError,
     ReceiverHttpServer,
     ReceiverStore,
@@ -1343,6 +1345,25 @@ class ReceiverTlsHandshakeTests(_ReceiverServerFixture):
             time.sleep(0.02)
         self.assertEqual(server.handshake_failures, 1)
 
+    def test_plain_http_client_is_refused_and_tls_still_works(self) -> None:
+        server = self.start_server(ssl_context=self.context, request_timeout=2)
+        plain = self.raw_connection()
+        plain.sendall(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
+        self.assertFalse(self.read_until_closed(plain).startswith(b"HTTP/"))
+        deadline = time.monotonic() + 2
+        while server.handshake_failures == 0 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(server.handshake_failures, 1)
+        client = ReceiverClient(
+            f"https://127.0.0.1:{self.port}",
+            ENDPOINT_TOKEN,
+            ca_file=str(self.cert),
+            timeout_seconds=3,
+        )
+        seed, _ = make_session_records(1)
+        response = client.request("/v1/sessions", session_request(seed))
+        self.assertEqual(len(response["session_id"]), 32)
+
 
 class ReceiverConnectionLimitTests(_ReceiverServerFixture):
     def test_body_that_stalls_gets_request_timeout(self) -> None:
@@ -1467,6 +1488,188 @@ class ReceiverOperatorCredentialTests(_ReceiverServerFixture):
             ReceiverHttpServer(
                 ("127.0.0.1", 0), store, ENDPOINT_TOKEN, operator_token=ENDPOINT_TOKEN
             )
+
+
+class ReceiverOperatorRouteAuthenticationTests(_ReceiverServerFixture):
+    ROUTES = (
+        ("GET", "/v1/rules/rule.absent", None),
+        ("POST", "/v1/rules", b"{}"),
+        ("POST", "/v1/rules/rule.absent/promote", b"{}"),
+        ("POST", "/v1/rules/rule.absent/rollback", b'{"version":1}'),
+        ("POST", f"/v1/decisions/{'0' * 64}/feedback", b'{"false_positive":true}'),
+    )
+
+    def test_missing_or_unknown_token_is_unauthorized_on_operator_routes(self) -> None:
+        self.start_server(operator_token=OPERATOR_TOKEN)
+        for token in (None, "x" * 32, f"{OPERATOR_TOKEN}x"):
+            for method, path, body in self.ROUTES:
+                with self.subTest(token=token, method=method, path=path):
+                    status, value = self.request(method, path, token, body)
+                    self.assertEqual(status, HTTPStatus.UNAUTHORIZED)
+                    self.assertEqual(
+                        value["error"]["code"], "authentication_required"
+                    )
+
+
+class ReceiverRequestFramingTests(_ReceiverServerFixture):
+    """Content-Length and Content-Type are checked before the body is read."""
+
+    def raw_post(self, headers: bytes, body: bytes = b"") -> bytes:
+        connection = self.raw_connection()
+        connection.sendall(
+            b"POST /v1/sessions HTTP/1.1\r\nHost: x\r\n"
+            b"Authorization: Bearer " + ENDPOINT_TOKEN.encode() + b"\r\n"
+            + headers + b"\r\n" + body
+        )
+        return self.read_until_closed(connection)
+
+    def test_missing_content_length_is_length_required(self) -> None:
+        self.start_server(request_timeout=5)
+        response = self.raw_post(b"Content-Type: application/json\r\n")
+        self.assertTrue(response.startswith(b"HTTP/1.1 411"), response[:80])
+        self.assertIn(b"content_length_required", response)
+
+    def test_non_numeric_or_negative_content_length_is_bad_request(self) -> None:
+        self.start_server(request_timeout=5)
+        for length in (b"abc", b"-1", b"1e3"):
+            with self.subTest(length=length):
+                response = self.raw_post(
+                    b"Content-Type: application/json\r\n"
+                    b"Content-Length: " + length + b"\r\n"
+                )
+                self.assertTrue(response.startswith(b"HTTP/1.1 400"), response[:80])
+                self.assertIn(b"content_length_invalid", response)
+
+    def test_oversized_content_length_is_refused_unread(self) -> None:
+        self.start_server(request_timeout=10)
+        started = time.monotonic()
+        response = self.raw_post(
+            b"Content-Type: application/json\r\n"
+            b"Content-Length: " + str(MAX_REQUEST_BYTES + 1).encode() + b"\r\n"
+        )
+        self.assertTrue(response.startswith(b"HTTP/1.1 413"), response[:80])
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_non_json_content_type_is_unsupported(self) -> None:
+        self.start_server(request_timeout=5)
+        for content_type in (b"text/plain", b"application/x-www-form-urlencoded"):
+            with self.subTest(content_type=content_type):
+                response = self.raw_post(
+                    b"Content-Type: " + content_type + b"\r\nContent-Length: 2\r\n",
+                    b"{}",
+                )
+                self.assertTrue(response.startswith(b"HTTP/1.1 415"), response[:80])
+                self.assertIn(b"content_type_invalid", response)
+
+
+class ReceiverFailureResponseTests(_ReceiverServerFixture):
+    """Every request failure produces an HTTP response, never a dropped socket."""
+
+    def session_body(self) -> bytes:
+        seed, _ = make_session_records(1)
+        return json.dumps(session_request(seed)).encode()
+
+    def test_nan_and_infinity_are_rejected_as_invalid_json(self) -> None:
+        self.start_server()
+        for literal in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(literal=literal):
+                body = f'{{"protocol_version": {literal}}}'.encode()
+                status, value = self.request("POST", "/v1/sessions", ENDPOINT_TOKEN, body)
+                self.assertEqual(status, HTTPStatus.BAD_REQUEST)
+                self.assertEqual(value["error"]["code"], "json_invalid")
+
+    def test_deeply_nested_json_is_bad_request(self) -> None:
+        self.start_server()
+        body = b'{"a":' + b"[" * 100000 + b"]" * 100000 + b"}"
+        status, value = self.request("POST", "/v1/sessions", ENDPOINT_TOKEN, body)
+        self.assertEqual(status, HTTPStatus.BAD_REQUEST)
+        # Depending on the Python version, the JSON decoder or a later
+        # recursive step reaches the recursion limit first.
+        self.assertIn(value["error"]["code"], {"json_invalid", "request_invalid"})
+
+    def test_value_error_while_handling_is_bad_request(self) -> None:
+        server = self.start_server()
+        body = self.session_body()
+        for error in (ValueError("out of range"), RecursionError("too deep")):
+            with self.subTest(error=type(error).__name__), mock.patch.object(
+                server.store, "create_session", side_effect=error
+            ):
+                status, value = self.request("POST", "/v1/sessions", ENDPOINT_TOKEN, body)
+                self.assertEqual(status, HTTPStatus.BAD_REQUEST)
+                self.assertEqual(value["error"]["code"], "request_invalid")
+
+    def test_database_error_is_service_unavailable_with_retry_after(self) -> None:
+        server = self.start_server()
+        body = self.session_body()
+        failure = sqlite3.OperationalError("database is locked")
+        log = io.StringIO()
+        with mock.patch.object(
+            server.store, "create_session", side_effect=failure
+        ), mock.patch("sys.stderr", log):
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            self.addCleanup(connection.close)
+            connection.request(
+                "POST",
+                "/v1/sessions",
+                body=body,
+                headers={
+                    "Authorization": f"Bearer {ENDPOINT_TOKEN}",
+                    "Content-Type": "application/json",
+                },
+            )
+            response = connection.getresponse()
+            value = json.loads(response.read())
+        self.assertEqual(response.status, HTTPStatus.SERVICE_UNAVAILABLE)
+        self.assertEqual(response.getheader("Retry-After"), "5")
+        self.assertEqual(value["error"]["code"], "storage_unavailable")
+        self.assertIn("database is locked", log.getvalue())
+        status, _ = self.request("POST", "/v1/sessions", ENDPOINT_TOKEN, body)
+        self.assertEqual(status, HTTPStatus.CREATED)
+
+    def test_database_error_on_status_route_is_service_unavailable(self) -> None:
+        server = self.start_server()
+        failure = sqlite3.OperationalError("disk I/O error")
+        with mock.patch.object(
+            server.store, "session_status", side_effect=failure
+        ), mock.patch("sys.stderr", io.StringIO()):
+            status, value = self.request(
+                "GET", f"/v1/sessions/{'0' * 32}", ENDPOINT_TOKEN
+            )
+        self.assertEqual(status, HTTPStatus.SERVICE_UNAVAILABLE)
+        self.assertEqual(value["error"]["code"], "storage_unavailable")
+
+    def test_unexpected_error_is_internal_error_and_logged(self) -> None:
+        server = self.start_server()
+        body = self.session_body()
+        log = io.StringIO()
+        with mock.patch.object(
+            server.store, "create_session", side_effect=RuntimeError("bug")
+        ), mock.patch("sys.stderr", log):
+            status, value = self.request("POST", "/v1/sessions", ENDPOINT_TOKEN, body)
+        self.assertEqual(status, HTTPStatus.INTERNAL_SERVER_ERROR)
+        self.assertEqual(value["error"]["code"], "internal_error")
+        self.assertIn("RuntimeError: bug", log.getvalue())
+
+    def test_expiry_failure_is_logged_and_does_not_stop_the_server(self) -> None:
+        server = self.start_server()
+        calls = threading.Semaphore(0)
+
+        def locked(*_arguments: Any) -> int:
+            calls.release()
+            raise sqlite3.OperationalError("database is locked")
+
+        log = io.StringIO()
+        with mock.patch.object(
+            server.store, "expire_sessions", side_effect=locked
+        ), mock.patch("sys.stderr", log):
+            # serve_forever polls every 0.5 s: it must survive two failures.
+            self.assertTrue(calls.acquire(timeout=5))
+            self.assertTrue(calls.acquire(timeout=5))
+            server.service_actions()
+        self.assertIn("database is locked", log.getvalue())
+        status, value = self.request("GET", "/healthz", None)
+        self.assertEqual(status, HTTPStatus.OK)
+        self.assertEqual(value["status"], "ok")
 
 
 if __name__ == "__main__":

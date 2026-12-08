@@ -19,11 +19,18 @@ jobs:
   build-and-sign-submission:
     name: EV-sign Partner Center submission
     runs-on: [self-hosted, windows, x64, driver-signing]
+    # Lab runner: no hosted history. Restore + release build + EV-signed CAB
+    # takes minutes; 60 frees the exclusive signing runner well before the
+    # 6-hour default if a step (e.g. a timestamp server) hangs.
+    timeout-minutes: 60
     environment: driver-production-signing
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Deliberately not restored from actions/cache: the toolchain that builds
+      # the EV-signed driver comes straight from NuGet, never from a cache
+      # entry that other workflow runs on the repository can write.
       - name: Restore WDK packages
         shell: pwsh
         run: nuget restore driver\packages.config -PackagesDirectory driver\packages
@@ -69,7 +76,7 @@ jobs:
             -MachineCertificateStore
 
       - name: Upload Partner Center submission
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: AcTelemetry-partner-center-submission
           path: |
