@@ -139,13 +139,14 @@ are additionally tested with AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ### Automated test inventory
 
-Windows builds register 76 independent CTest cases: 32 portable algorithms,
+Windows builds register 80 independent CTest cases: 36 portable algorithms,
 37 Windows collector/core behaviors, 3 CLI contracts, and the transport,
 manifest-signing, log-verifier, and watchdog suites.
-macOS builds register 41 cases: 32 portable cases, 3 CLI contracts, one live
-self-scan, one suspicious-region integration test, and the transport,
-manifest-signing, log-verifier, and watchdog suites.
-Linux builds register 41 cases: 32 portable cases, 3 Linux collector
+macOS builds register 46 cases: 36 portable cases, 3 CLI contracts, one live
+self-scan, one suspicious-region integration test, one log-rotation
+integration test, and the transport, manifest-signing, log-verifier, and
+watchdog suites.
+Linux builds register 45 cases: 36 portable cases, 3 Linux collector
 contracts, one suspicious-mapping test, one process-audit test, and the
 transport, manifest-signing, log-verifier, and watchdog suites.
 The transport CTest entry contains
@@ -192,6 +193,23 @@ Target selection by process name is also supported:
 ```bash
 ./out/install/macos/bin/anticheat --process game --interval-ms 5000
 ```
+
+The macOS and Linux collectors bound the log like the Windows collector.
+`--max-log-bytes <n>` (alias `--log-max-bytes`) rotates the active file once it
+reaches `n` bytes, default `33554432`, `0` disables rotation; at most 1 GiB.
+`--log-generations <n>` keeps `events.jsonl.1` through `events.jsonl.<n>`,
+default `5`, `0..64`; `0` truncates the active file instead. The sequence and
+hash chain continue across generations, and each new segment starts with a
+`log_segment_opened` record whose `reason` is `size_limit`. Verify oldest
+first:
+
+```bash
+python3 tools/verify_log.py events.jsonl.2 events.jsonl.1 events.jsonl
+```
+
+A record whose details do not fit is written as a placeholder with
+`"details":{"dropped":true,"reason":"details_too_large"}` so the sequence has
+no gap. `agent_stopped` reports `log_write_failures` and `log_truncated_lines`.
 
 For an LLDB build with debug symbols:
 
@@ -258,6 +276,9 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ./build/anticheat --pid 1234 --once --log anticheat-events.jsonl
 ```
+
+`--max-log-bytes` and `--log-generations` rotate the log as described in the
+macOS section above.
 
 Install the audit rules and require the source in production:
 
@@ -529,7 +550,7 @@ state at the next scan.
 | `--require-attestation` | Fail if the nonce-bound collector self-measurement is absent or inconsistent. |
 | `--print-attestation-digest` | Print release file and normalized mapped-image digests, then exit. |
 | `--log <path>` | Set the JSONL output path. |
-| `--max-log-bytes <n>` | Rotate the active log after `n` bytes. `0` disables rotation. |
+| `--max-log-bytes <n>` | Rotate the active log after `n` bytes. `0` disables rotation. The macOS and Linux collectors also accept `--log-max-bytes`. |
 | `--log-generations <n>` | Set the number of retained rotated segments. |
 | `--quiet` | Disable JSONL mirroring to standard output. |
 | `--version` | Print collector, event-schema, and driver-protocol versions, then exit. |

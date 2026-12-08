@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "jsonl_log.h"
 #include "sha256.h"
 #include "text.h"
 
@@ -25,12 +26,7 @@
 #define AC_LINUX_JSON_PATH_CAPACITY (PATH_MAX * 6u + 1u)
 #define AC_LINUX_LOG_BODY_CAPACITY 32768u
 
-typedef struct AcLinuxLogger {
-    FILE *file;
-    bool mirror;
-    uint64_t sequence;
-    uint8_t chain[AC_SHA256_DIGEST_SIZE];
-} AcLinuxLogger;
+typedef AcJsonlLogger AcLinuxLogger;
 
 typedef struct AcLinuxOptions {
     const char *process_name;
@@ -38,6 +34,8 @@ typedef struct AcLinuxOptions {
     const char *audit_log_path;
     pid_t pid;
     unsigned int interval_ms;
+    uint64_t max_log_bytes;
+    unsigned int log_generations;
     bool once;
     bool self;
     bool quiet;
@@ -106,6 +104,11 @@ static void ac_linux_usage(const char *program)
         "  --once               perform one scan and exit\n"
         "  --interval-ms <n>    scan period, 1000..3600000 (default 5000)\n"
         "  --log <file>         JSON Lines output\n"
+        "  --max-log-bytes <n>  rotate above this size, 0 disables "
+        "(default 33554432)\n"
+        "                       --log-max-bytes is accepted as an alias\n"
+        "  --log-generations <n>\n"
+        "                       rotated files to keep, 0..64 (default 5)\n"
         "  --audit-log <file>   consume auditd SYSCALL records tagged "
         "anticheat_process_vm\n"
         "  --require-kernel-audit\n"
@@ -120,6 +123,26 @@ static void ac_linux_usage(const char *program)
         program);
 }
 
+static bool ac_linux_parse_u64(
+    const char *text,
+    uint64_t maximum,
+    uint64_t *value_out)
+{
+    char *end = NULL;
+    unsigned long long value;
+
+    if (!ac_linux_numeric(text)) {
+        return false;
+    }
+    errno = 0;
+    value = strtoull(text, &end, 10);
+    if (errno != 0 || end == text || *end != '\0' || value > maximum) {
+        return false;
+    }
+    *value_out = (uint64_t)value;
+    return true;
+}
+
 static bool ac_linux_parse_options(
     int argc,
     char **argv,
@@ -131,6 +154,8 @@ static bool ac_linux_parse_options(
     memset(options, 0, sizeof(*options));
     options->log_path = "anticheat-events.jsonl";
     options->interval_ms = 5000u;
+    options->max_log_bytes = AC_JSONL_DEFAULT_MAX_BYTES;
+    options->log_generations = AC_JSONL_DEFAULT_GENERATIONS;
     *exit_now = false;
 
     for (index = 1; index < argc; ++index) {
@@ -164,6 +189,23 @@ static bool ac_linux_parse_options(
             options->process_name = argv[++index];
         } else if (strcmp(argument, "--log") == 0 && index + 1 < argc) {
             options->log_path = argv[++index];
+        } else if ((strcmp(argument, "--max-log-bytes") == 0 ||
+                    strcmp(argument, "--log-max-bytes") == 0) &&
+                   index + 1 < argc) {
+            if (!ac_linux_parse_u64(
+                    argv[++index],
+                    AC_JSONL_MAX_MAX_BYTES,
+                    &options->max_log_bytes)) {
+                return false;
+            }
+        } else if (strcmp(argument, "--log-generations") == 0 &&
+                   index + 1 < argc) {
+            uint64_t generations = 0;
+            if (!ac_linux_parse_u64(
+                    argv[++index], AC_JSONL_MAX_GENERATIONS, &generations)) {
+                return false;
+            }
+            options->log_generations = (unsigned int)generations;
         } else if (strcmp(argument, "--audit-log") == 0 && index + 1 < argc) {
             options->audit_log_path = argv[++index];
         } else if (strcmp(argument, "--require-kernel-audit") == 0) {
@@ -186,7 +228,9 @@ static bool ac_linux_parse_options(
            (options->process_name != NULL && options->process_name[0] != '\0');
 }
 
-static void ac_linux_seed_chain(AcLinuxLogger *logger, const char *path)
+static void ac_linux_seed_chain(
+    const char *path,
+    uint8_t seed[AC_SHA256_DIGEST_SIZE])
 {
     AcSha256 hash;
     struct timespec now;
@@ -198,7 +242,7 @@ static void ac_linux_seed_chain(AcLinuxLogger *logger, const char *path)
     ac_sha256_update(&hash, &now, sizeof(now));
     ac_sha256_update(&hash, &pid, sizeof(pid));
     ac_sha256_update(&hash, path, strlen(path));
-    ac_sha256_final(&hash, logger->chain);
+    ac_sha256_final(&hash, seed);
 }
 
 static void ac_linux_log(
@@ -210,90 +254,56 @@ static void ac_linux_log(
 {
     struct timespec now;
     struct tm utc;
-    AcSha256 hash;
-    char body[AC_LINUX_LOG_BODY_CAPACITY];
-    char line[AC_LINUX_LOG_BODY_CAPACITY + 256u];
-    char escaped_event[256];
-    char chain_hex[AC_SHA256_HEX_SIZE];
-    int body_length;
-    int line_length;
+    char timestamp[AC_JSONL_TIMESTAMP_SIZE];
 
     (void)clock_gettime(CLOCK_REALTIME, &now);
     (void)gmtime_r(&now.tv_sec, &utc);
-    (void)ac_json_escape(
-        event,
-        escaped_event,
-        sizeof(escaped_event));
-    ++logger->sequence;
-    body_length = snprintf(
-        body,
-        sizeof(body),
-        "{\"seq\":%" PRIu64
-        ",\"timestamp\":\"%04d-%02d-%02dT%02d:%02d:%02d.%03ldZ\","
-        "\"severity\":\"%s\",\"event\":\"%s\",\"pid\":%ld,"
-        "\"details\":%s",
-        logger->sequence,
+    (void)snprintf(
+        timestamp,
+        sizeof(timestamp),
+        "%04d-%02d-%02dT%02d:%02d:%02d.%03ldZ",
         utc.tm_year + 1900,
         utc.tm_mon + 1,
         utc.tm_mday,
         utc.tm_hour,
         utc.tm_min,
         utc.tm_sec,
-        now.tv_nsec / 1000000L,
-        severity,
-        escaped_event,
-        (long)pid,
-        details != NULL ? details : "{}");
-    if (body_length < 0 || (size_t)body_length >= sizeof(body)) {
-        return;
-    }
-    ac_sha256_init(&hash);
-    ac_sha256_update(&hash, logger->chain, sizeof(logger->chain));
-    ac_sha256_update(&hash, body, (size_t)body_length);
-    ac_sha256_final(&hash, logger->chain);
-    ac_sha256_to_hex(logger->chain, chain_hex);
-    line_length = snprintf(
-        line,
-        sizeof(line),
-        "%s,\"chain\":\"%s\"}",
-        body,
-        chain_hex);
-    if (line_length < 0 || (size_t)line_length >= sizeof(line)) {
-        return;
-    }
-    (void)fprintf(logger->file, "%s\n", line);
-    (void)fflush(logger->file);
-    if (logger->mirror) {
-        (void)printf("%s\n", line);
-        (void)fflush(stdout);
-    }
+        now.tv_nsec / 1000000L);
+    ac_jsonl_logger_emit(logger, timestamp, severity, event, (long)pid, details);
 }
 
 static bool ac_linux_logger_open(
     AcLinuxLogger *logger,
-    const char *path,
-    bool mirror)
+    const AcLinuxOptions *options)
 {
+    uint8_t seed_bytes[AC_SHA256_DIGEST_SIZE];
     char seed[AC_SHA256_HEX_SIZE];
-    char details[384];
+    char details[512];
 
-    memset(logger, 0, sizeof(*logger));
-    logger->file = fopen(path, "ab");
-    if (logger->file == NULL) {
+    ac_linux_seed_chain(options->log_path, seed_bytes);
+    if (!ac_jsonl_logger_open(
+            logger,
+            options->log_path,
+            AC_LINUX_LOG_BODY_CAPACITY,
+            options->max_log_bytes,
+            options->log_generations,
+            !options->quiet,
+            seed_bytes)) {
         return false;
     }
-    logger->mirror = mirror;
-    ac_linux_seed_chain(logger, path);
-    ac_sha256_to_hex(logger->chain, seed);
+    ac_sha256_to_hex(seed_bytes, seed);
     (void)snprintf(
         details,
         sizeof(details),
         "{\"agent\":\"anticheat-collector\",\"version\":\"%s\","
         "\"schema\":%u,\"chain_algorithm\":\"sha256\","
-        "\"chain_seed\":\"%s\",\"platform\":\"linux\"}",
+        "\"chain_seed\":\"%s\",\"platform\":\"linux\","
+        "\"max_bytes\":%" PRIu64 ",\"generations\":%u}",
         AC_LINUX_VERSION,
         AC_LINUX_SCHEMA,
-        seed);
+        seed,
+        options->max_log_bytes,
+        options->log_generations);
     ac_linux_log(logger, "info", "log_segment_opened", 0, details);
     return true;
 }
@@ -788,7 +798,7 @@ int main(int argc, char **argv)
             return 4;
         }
     }
-    if (!ac_linux_logger_open(&logger, options.log_path, !options.quiet)) {
+    if (!ac_linux_logger_open(&logger, &options)) {
         return 3;
     }
     memset(&audit_sensor, 0, sizeof(audit_sensor));
@@ -960,8 +970,11 @@ cleanup:
     (void)snprintf(
         details,
         sizeof(details),
-        "{\"scans\":%" PRIu64 ",\"exit_code\":%d}",
+        "{\"scans\":%" PRIu64 ",\"log_write_failures\":%" PRIu64
+        ",\"log_truncated_lines\":%" PRIu64 ",\"exit_code\":%d}",
         scan_id,
+        logger.write_failures,
+        logger.truncated_lines,
         exit_code);
     ac_linux_log(
         &logger,
@@ -972,6 +985,6 @@ cleanup:
     if (audit_sensor.file != NULL) {
         (void)fclose(audit_sensor.file);
     }
-    (void)fclose(logger.file);
+    ac_jsonl_logger_close(&logger);
     return exit_code;
 }

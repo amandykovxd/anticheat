@@ -1,3 +1,4 @@
+#include "jsonl_log.h"
 #include "sha256.h"
 #include "text.h"
 
@@ -20,19 +21,17 @@
 #define AC_SCHEMA_VERSION 5u
 #define AC_DRIVER_PROTOCOL_VERSION 4u
 #define AC_MAX_REGION_EVENTS 64u
+#define AC_MAC_LOG_BODY_CAPACITY 16384u
 
-typedef struct AcMacLogger {
-    FILE *file;
-    bool mirror;
-    uint64_t sequence;
-    uint8_t chain[AC_SHA256_DIGEST_SIZE];
-} AcMacLogger;
+typedef AcJsonlLogger AcMacLogger;
 
 typedef struct AcMacOptions {
     const char *process_name;
     const char *log_path;
     pid_t pid;
     unsigned int interval_ms;
+    uint64_t max_log_bytes;
+    unsigned int log_generations;
     bool self;
     bool once;
     bool quiet;
@@ -77,6 +76,11 @@ static void ac_print_usage(const char *program)
         "  --once               perform one scan and exit\n"
         "  --interval-ms <n>    scan period, 1000..3600000 (default 5000)\n"
         "  --log <file>         JSON Lines output (default anticheat-events.jsonl)\n"
+        "  --max-log-bytes <n>  rotate above this size, 0 disables "
+        "(default 33554432)\n"
+        "                       --log-max-bytes is accepted as an alias\n"
+        "  --log-generations <n>\n"
+        "                       rotated files to keep, 0..64 (default 5)\n"
         "  --quiet              do not mirror events to stdout\n"
         "  --version            print compatibility versions and exit\n"
         "  --help               print this help and exit\n\n"
@@ -109,6 +113,26 @@ static bool ac_parse_u32(
     return true;
 }
 
+static bool ac_parse_u64(
+    const char *text,
+    uint64_t maximum,
+    uint64_t *value_out)
+{
+    char *end = NULL;
+    unsigned long long value;
+
+    if (text == NULL || value_out == NULL || text[0] < '0' || text[0] > '9') {
+        return false;
+    }
+    errno = 0;
+    value = strtoull(text, &end, 10);
+    if (errno != 0 || end == text || *end != '\0' || value > maximum) {
+        return false;
+    }
+    *value_out = (uint64_t)value;
+    return true;
+}
+
 static bool ac_parse_options(
     int argc,
     char **argv,
@@ -120,6 +144,8 @@ static bool ac_parse_options(
     memset(options, 0, sizeof(*options));
     options->interval_ms = 5000u;
     options->log_path = "anticheat-events.jsonl";
+    options->max_log_bytes = AC_JSONL_DEFAULT_MAX_BYTES;
+    options->log_generations = AC_JSONL_DEFAULT_GENERATIONS;
     *exit_now = false;
 
     if (argc == 2 && strcmp(argv[1], "--version") == 0) {
@@ -159,6 +185,23 @@ static bool ac_parse_options(
             options->interval_ms = number;
         } else if (strcmp(argument, "--log") == 0 && has_value) {
             options->log_path = argv[++index];
+        } else if ((strcmp(argument, "--max-log-bytes") == 0 ||
+                    strcmp(argument, "--log-max-bytes") == 0) &&
+                   has_value) {
+            if (!ac_parse_u64(
+                    argv[++index],
+                    AC_JSONL_MAX_MAX_BYTES,
+                    &options->max_log_bytes)) {
+                return false;
+            }
+        } else if (strcmp(argument, "--log-generations") == 0 && has_value) {
+            uint64_t generations = 0;
+
+            if (!ac_parse_u64(
+                    argv[++index], AC_JSONL_MAX_GENERATIONS, &generations)) {
+                return false;
+            }
+            options->log_generations = (unsigned int)generations;
         } else {
             return false;
         }
@@ -170,18 +213,6 @@ static bool ac_parse_options(
            1u;
 }
 
-static void ac_bytes_to_hex(const uint8_t *bytes, size_t count, char *output)
-{
-    static const char digits[] = "0123456789abcdef";
-    size_t index;
-
-    for (index = 0; index < count; ++index) {
-        output[index * 2u] = digits[bytes[index] >> 4u];
-        output[index * 2u + 1u] = digits[bytes[index] & 0x0fu];
-    }
-    output[count * 2u] = '\0';
-}
-
 static void ac_logger_emit(
     AcMacLogger *logger,
     const char *severity,
@@ -191,96 +222,60 @@ static void ac_logger_emit(
 {
     struct timespec now;
     struct tm utc;
-    AcSha256 hash;
-    uint8_t next_chain[AC_SHA256_DIGEST_SIZE];
-    char event_escaped[256];
-    char body[16384];
-    char line[16512];
-    char chain_hex[AC_SHA256_HEX_SIZE];
-    int body_length;
-    int line_length;
+    char timestamp[AC_JSONL_TIMESTAMP_SIZE];
 
     (void)clock_gettime(CLOCK_REALTIME, &now);
     (void)gmtime_r(&now.tv_sec, &utc);
-    (void)ac_json_escape(event, event_escaped, sizeof(event_escaped));
-
-    ++logger->sequence;
-    body_length = snprintf(
-        body,
-        sizeof(body),
-        "{\"seq\":%" PRIu64
-        ",\"timestamp\":\"%04d-%02d-%02dT%02d:%02d:%02d.%03ldZ\","
-        "\"severity\":\"%s\",\"event\":\"%s\",\"pid\":%d,\"details\":%s",
-        logger->sequence,
+    (void)snprintf(
+        timestamp,
+        sizeof(timestamp),
+        "%04d-%02d-%02dT%02d:%02d:%02d.%03ldZ",
         utc.tm_year + 1900,
         utc.tm_mon + 1,
         utc.tm_mday,
         utc.tm_hour,
         utc.tm_min,
         utc.tm_sec,
-        now.tv_nsec / 1000000L,
-        severity,
-        event_escaped,
-        (int)pid,
-        details != NULL ? details : "{}");
-    if (body_length < 0 || (size_t)body_length >= sizeof(body)) {
-        return;
-    }
-
-    ac_sha256_init(&hash);
-    ac_sha256_update(&hash, logger->chain, sizeof(logger->chain));
-    ac_sha256_update(&hash, body, (size_t)body_length);
-    ac_sha256_final(&hash, next_chain);
-    ac_bytes_to_hex(next_chain, sizeof(next_chain), chain_hex);
-    memcpy(logger->chain, next_chain, sizeof(logger->chain));
-
-    line_length = snprintf(
-        line,
-        sizeof(line),
-        "%s,\"chain\":\"%s\"}",
-        body,
-        chain_hex);
-    if (line_length < 0 || (size_t)line_length >= sizeof(line)) {
-        return;
-    }
-
-    if (logger->file != NULL) {
-        (void)fprintf(logger->file, "%s\n", line);
-        (void)fflush(logger->file);
-    }
-    if (logger->mirror) {
-        puts(line);
-    }
+        now.tv_nsec / 1000000L);
+    ac_jsonl_logger_emit(logger, timestamp, severity, event, (long)pid, details);
 }
 
-static bool ac_logger_open(AcMacLogger *logger, const char *path, bool mirror)
+static bool ac_logger_open(AcMacLogger *logger, const AcMacOptions *options)
 {
     struct timespec now;
     AcSha256 hash;
+    uint8_t seed[AC_SHA256_DIGEST_SIZE];
     char seed_hex[AC_SHA256_HEX_SIZE];
     char details[256];
     const pid_t pid = getpid();
 
-    memset(logger, 0, sizeof(*logger));
-    logger->file = fopen(path, "ab");
-    if (logger->file == NULL) {
-        return false;
-    }
-    logger->mirror = mirror;
     (void)clock_gettime(CLOCK_REALTIME, &now);
     ac_sha256_init(&hash);
     ac_sha256_update(&hash, "ac-log-chain-v1", 15u);
     ac_sha256_update(&hash, &now, sizeof(now));
     ac_sha256_update(&hash, &pid, sizeof(pid));
-    ac_sha256_update(&hash, path, strlen(path));
-    ac_sha256_final(&hash, logger->chain);
-    ac_bytes_to_hex(logger->chain, sizeof(logger->chain), seed_hex);
+    ac_sha256_update(&hash, options->log_path, strlen(options->log_path));
+    ac_sha256_final(&hash, seed);
+    if (!ac_jsonl_logger_open(
+            logger,
+            options->log_path,
+            AC_MAC_LOG_BODY_CAPACITY,
+            options->max_log_bytes,
+            options->log_generations,
+            !options->quiet,
+            seed)) {
+        return false;
+    }
+    ac_sha256_to_hex(seed, seed_hex);
     (void)snprintf(
         details,
         sizeof(details),
-        "{\"schema\":%u,\"chain_seed\":\"%s\",\"platform\":\"macos\"}",
+        "{\"schema\":%u,\"chain_seed\":\"%s\",\"platform\":\"macos\","
+        "\"max_bytes\":%" PRIu64 ",\"generations\":%u}",
         AC_SCHEMA_VERSION,
-        seed_hex);
+        seed_hex,
+        options->max_log_bytes,
+        options->log_generations);
     ac_logger_emit(logger, "info", "log_segment_opened", 0, details);
     return true;
 }
@@ -460,7 +455,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "Cannot query process %d: %s\n", options.pid, strerror(errno));
         return 5;
     }
-    if (!ac_logger_open(&logger, options.log_path, !options.quiet)) {
+    if (!ac_logger_open(&logger, &options)) {
         fprintf(stderr, "Cannot open log file: %s\n", options.log_path);
         return 3;
     }
@@ -532,9 +527,13 @@ int main(int argc, char **argv)
     (void)snprintf(
         details,
         sizeof(details),
-        "{\"scans\":%" PRIu64 ",\"terminated_target\":false,\"exit_code\":0}",
-        scan_id);
+        "{\"scans\":%" PRIu64 ",\"terminated_target\":false,"
+        "\"log_write_failures\":%" PRIu64 ",\"log_truncated_lines\":%" PRIu64
+        ",\"exit_code\":0}",
+        scan_id,
+        logger.write_failures,
+        logger.truncated_lines);
     ac_logger_emit(&logger, "info", "agent_stopped", options.pid, details);
-    (void)fclose(logger.file);
+    ac_jsonl_logger_close(&logger);
     return 0;
 }
