@@ -83,6 +83,39 @@ ctest --test-dir build-win32 -C Release --output-on-failure
 Portable-core changes must pass with AddressSanitizer and
 UndefinedBehaviorSanitizer on a supported Clang or GCC environment.
 
+### Fuzzing
+
+`fuzz/` holds libFuzzer targets for the portable parsers that read hostile
+input: `fuzz_json_escape` (JSON escaping and UTF-8 repair),
+`fuzz_range_index` (module range index and PE integrity mask, checked against
+a brute-force model), `fuzz_pe` (PE parsing, section materialization,
+relocation and import masking), `fuzz_manifest_envelope` (signed
+`ac-manifest-v2` parsing; the harness signs each input with a test key so
+the body parser is reached) and `fuzz_ed25519` (signature verification).
+Each asserts invariants beyond memory safety and aborts when one fails.
+
+ClusterFuzzLite runs them on every pull request that touches `src/`, `fuzz/`
+or `.clusterfuzzlite/` for five minutes (`cflite-pr`, AddressSanitizer), and
+weekly for an hour per sanitizer (`cflite-batch`, AddressSanitizer and
+UndefinedBehaviorSanitizer). A crash input is attached to the failed run.
+
+Build them locally with LLVM Clang (Linux, or Homebrew `llvm` on macOS):
+
+```sh
+cmake -S . -B build-fuzz -DAC_BUILD_FUZZERS=ON -DCMAKE_C_COMPILER=clang
+cmake --build build-fuzz --target fuzzers
+./build-fuzz/fuzz/fuzz_pe -max_total_time=60 fuzz/corpus/fuzz_pe
+ctest --test-dir build-fuzz -L fuzz    # replay every seed corpus
+```
+
+`AC_BUILD_FUZZERS` is `OFF` by default and adds the `fuzz.*` CTest entries
+only when enabled. Apple clang and GCC have no libFuzzer, so with them the
+targets link `fuzz/standalone_main.c` instead: it replays the files and
+directories it is given and then `-runs=N` random mutations of them under
+AddressSanitizer and UndefinedBehaviorSanitizer, without coverage guidance.
+Pass a crash file to either build to reproduce it. When a harness finds a
+bug, add the minimized input to `fuzz/corpus/<target>/` with the fix.
+
 Kernel-driver changes must include:
 
 - the Visual Studio, Windows SDK, and WDK versions used;
