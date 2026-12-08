@@ -1,5 +1,10 @@
+#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+
 #include "dedup.h"
 #include "ed25519.h"
+#include "jsonl_log.h"
 #include "manifest_envelope.h"
 #include "pe.h"
 #include "ranges.h"
@@ -1242,6 +1247,410 @@ static void test_manifest_envelope_malformed(void)
     AC_CHECK(envelope.entry_count == 0u);
 }
 
+/* JSON Lines logger shared by the Linux and macOS collectors. The tests write
+ * into the CTest working directory under names unique to each case. */
+
+#define AC_TEST_TIMESTAMP "2026-01-02T03:04:05.006Z"
+#define AC_TEST_CHAIN_MARKER ",\"chain\":\""
+
+typedef struct AcTestChainState {
+    uint8_t chain[AC_SHA256_DIGEST_SIZE];
+    uint64_t next_seq;
+    size_t lines;
+    size_t segment_markers;
+    size_t placeholders;
+} AcTestChainState;
+
+static void ac_test_jsonl_seed(uint8_t seed[AC_SHA256_DIGEST_SIZE])
+{
+    ac_sha256("portable-jsonl-seed", 19u, seed);
+}
+
+static void ac_test_chain_start(
+    AcTestChainState *state,
+    const uint8_t chain[AC_SHA256_DIGEST_SIZE])
+{
+    memset(state, 0, sizeof(*state));
+    memcpy(state->chain, chain, sizeof(state->chain));
+}
+
+static char *ac_test_read_file(const char *path, size_t *length_out)
+{
+    FILE *file = fopen(path, "rb");
+    char *buffer = NULL;
+    size_t length = 0;
+    size_t capacity = 0;
+
+    *length_out = 0;
+    if (file == NULL) {
+        return NULL;
+    }
+    for (;;) {
+        size_t received;
+
+        if (capacity - length < 1024u) {
+            char *grown = (char *)realloc(buffer, capacity + 65536u + 1u);
+            if (grown == NULL) {
+                free(buffer);
+                (void)fclose(file);
+                return NULL;
+            }
+            buffer = grown;
+            capacity += 65536u;
+        }
+        {
+            const size_t requested = capacity - length;
+
+            received = fread(buffer + length, 1u, requested, file);
+            if (received > requested) {
+                received = requested;
+            }
+            length += received;
+            /* A short read means end of file or an error: never read again. */
+            if (received < requested) {
+                break;
+            }
+        }
+    }
+    (void)fclose(file);
+    if (buffer == NULL || length > capacity) {
+        free(buffer);
+        return NULL;
+    }
+    buffer[length] = '\0';
+    *length_out = length;
+    return buffer;
+}
+
+static bool ac_test_file_exists(const char *path)
+{
+    FILE *file = fopen(path, "rb");
+
+    if (file == NULL) {
+        return false;
+    }
+    (void)fclose(file);
+    return true;
+}
+
+static void ac_test_remove_generations(const char *path, unsigned int generations)
+{
+    char rotated[256];
+    unsigned int index;
+
+    (void)remove(path);
+    for (index = 1; index <= generations; ++index) {
+        (void)snprintf(rotated, sizeof(rotated), "%s.%u", path, index);
+        (void)remove(rotated);
+    }
+}
+
+/*
+ * Re-derives chain[i] = SHA256(chain[i-1] || body[i]) and the sequence of
+ * every line, as tools/verify_log.py does. The state carries over to the next
+ * file so that generations can be checked oldest first.
+ */
+static bool ac_test_verify_jsonl_file(const char *path, AcTestChainState *state)
+{
+    const size_t marker_length = strlen(AC_TEST_CHAIN_MARKER);
+    const size_t hex_length = AC_SHA256_HEX_SIZE - 1u;
+    size_t length = 0;
+    char *content = ac_test_read_file(path, &length);
+    char *cursor = content;
+    bool ok = content != NULL && length > 0 && content[length - 1u] == '\n';
+
+    while (ok && cursor < content + length) {
+        char *end = strchr(cursor, '\n');
+        char *suffix = NULL;
+        char *search = cursor;
+        char expected_hex[AC_SHA256_HEX_SIZE];
+        AcSha256 hash;
+        uint64_t sequence;
+
+        if (end == NULL || strncmp(cursor, "{\"seq\":", 7u) != 0) {
+            ok = false;
+            break;
+        }
+        *end = '\0';
+        while ((search = strstr(search, AC_TEST_CHAIN_MARKER)) != NULL) {
+            suffix = search;
+            ++search;
+        }
+        if (suffix == NULL || strlen(suffix) != marker_length + hex_length + 2u ||
+            strcmp(suffix + marker_length + hex_length, "\"}") != 0) {
+            ok = false;
+            break;
+        }
+
+        ac_sha256_init(&hash);
+        ac_sha256_update(&hash, state->chain, sizeof(state->chain));
+        ac_sha256_update(&hash, cursor, (size_t)(suffix - cursor));
+        ac_sha256_final(&hash, state->chain);
+        ac_sha256_to_hex(state->chain, expected_hex);
+        sequence = (uint64_t)strtoull(cursor + 7, NULL, 10);
+        if (strncmp(suffix + marker_length, expected_hex, hex_length) != 0 ||
+            (state->next_seq != 0 && sequence != state->next_seq)) {
+            ok = false;
+            break;
+        }
+        state->next_seq = sequence + 1u;
+        if (strstr(cursor, "\"event\":\"log_segment_opened\"") != NULL &&
+            strstr(cursor, "\"reason\":\"size_limit\"") != NULL) {
+            ++state->segment_markers;
+        }
+        if (strstr(cursor,
+                   "\"details\":{\"dropped\":true,\"reason\":\"details_too_large\"}") !=
+            NULL) {
+            ++state->placeholders;
+        }
+        ++state->lines;
+        cursor = end + 1;
+    }
+
+    free(content);
+    return ok;
+}
+
+/* Reads the chain value recorded on the last line of a file. */
+static bool ac_test_last_chain(const char *path, uint8_t chain[AC_SHA256_DIGEST_SIZE])
+{
+    size_t length = 0;
+    char *content = ac_test_read_file(path, &length);
+    const char *search = content;
+    const char *last = NULL;
+    size_t index;
+
+    while (search != NULL && (search = strstr(search, AC_TEST_CHAIN_MARKER)) != NULL) {
+        last = search + strlen(AC_TEST_CHAIN_MARKER);
+        ++search;
+    }
+    if (last == NULL || strlen(last) < 2u * AC_SHA256_DIGEST_SIZE) {
+        free(content);
+        return false;
+    }
+    for (index = 0; index < AC_SHA256_DIGEST_SIZE; ++index) {
+        chain[index] = (uint8_t)((ac_test_nibble(last[index * 2u]) << 4u) |
+                                 ac_test_nibble(last[index * 2u + 1u]));
+    }
+    free(content);
+    return true;
+}
+
+static void test_jsonl_log_chain(void)
+{
+    static const char first_line[] =
+        "{\"seq\":1,\"timestamp\":\"" AC_TEST_TIMESTAMP "\",\"severity\":\"info\","
+        "\"event\":\"log_segment_opened\",\"pid\":0,\"details\":{\"schema\":5},"
+        "\"chain\":\"";
+    const char *path = "portable-jsonl-chain.jsonl";
+    AcJsonlLogger logger;
+    AcTestChainState state;
+    uint8_t seed[AC_SHA256_DIGEST_SIZE];
+    size_t length = 0;
+    char *content;
+
+    ac_test_remove_generations(path, 1u);
+    ac_test_jsonl_seed(seed);
+    AC_CHECK(!ac_jsonl_logger_open(&logger, "", 4096u, 0u, 0u, false, seed));
+    AC_CHECK(!ac_jsonl_logger_open(&logger, path, 64u, 0u, 0u, false, seed));
+    AC_CHECK(!ac_jsonl_logger_open(&logger, path, 4096u, 0u, 65u, false, seed));
+    AC_CHECK(!ac_jsonl_logger_open(
+        &logger, "portable-missing-directory/log.jsonl", 4096u, 0u, 0u, false, seed));
+
+    AC_CHECK(ac_jsonl_logger_open(&logger, path, 4096u, 0u, 5u, false, seed));
+    ac_jsonl_logger_emit(
+        &logger, AC_TEST_TIMESTAMP, "info", "log_segment_opened", 0, "{\"schema\":5}");
+    ac_jsonl_logger_emit(&logger, AC_TEST_TIMESTAMP, "high", "ev\"il\n\xff", -1, NULL);
+    ac_jsonl_logger_emit(
+        &logger, AC_TEST_TIMESTAMP, "info", "agent_stopped", 42, "{\"scans\":1}");
+    AC_CHECK(logger.sequence == 3u);
+    AC_CHECK(logger.write_failures == 0u);
+    AC_CHECK(logger.truncated_lines == 0u);
+    ac_jsonl_logger_close(&logger);
+
+    ac_test_chain_start(&state, seed);
+    AC_CHECK(ac_test_verify_jsonl_file(path, &state));
+    AC_CHECK(state.lines == 3u && state.next_seq == 4u);
+
+    content = ac_test_read_file(path, &length);
+    AC_CHECK(content != NULL);
+    if (content != NULL) {
+        AC_CHECK(strncmp(content, first_line, sizeof(first_line) - 1u) == 0);
+        AC_CHECK(strstr(content,
+                        "\"event\":\"ev\\\"il\\n\\ufffd\",\"pid\":-1,\"details\":{}") !=
+                 NULL);
+        free(content);
+    }
+
+    /* Reopening appends to the existing file and measures its size. */
+    AC_CHECK(ac_jsonl_logger_open(&logger, path, 4096u, 0u, 5u, false, seed));
+    AC_CHECK(logger.bytes_written == (uint64_t)length);
+    ac_jsonl_logger_close(&logger);
+    ac_jsonl_logger_close(&logger);
+    ac_test_remove_generations(path, 1u);
+}
+
+static void test_jsonl_log_placeholder(void)
+{
+    const char *path = "portable-jsonl-placeholder.jsonl";
+    AcJsonlLogger logger;
+    AcTestChainState state;
+    uint8_t seed[AC_SHA256_DIGEST_SIZE];
+    char details[2048];
+    char long_event[1024];
+
+    ac_test_remove_generations(path, 1u);
+    ac_test_jsonl_seed(seed);
+    memset(details, 'a', sizeof(details));
+    details[0] = '"';
+    details[sizeof(details) - 2u] = '"';
+    details[sizeof(details) - 1u] = '\0';
+    memset(long_event, '"', sizeof(long_event) - 1u);
+    long_event[sizeof(long_event) - 1u] = '\0';
+
+    AC_CHECK(ac_jsonl_logger_open(&logger, path, 1024u, 0u, 0u, false, seed));
+    ac_jsonl_logger_emit(&logger, AC_TEST_TIMESTAMP, "info", "first", 1, "{}");
+    ac_jsonl_logger_emit(&logger, AC_TEST_TIMESTAMP, "medium", "oversized", 2, details);
+    /* The escaped event name is bounded, so the placeholder always fits. */
+    ac_jsonl_logger_emit(&logger, AC_TEST_TIMESTAMP, "medium", long_event, 3, details);
+    ac_jsonl_logger_emit(&logger, AC_TEST_TIMESTAMP, "info", "last", 4, "{}");
+    AC_CHECK(logger.sequence == 4u);
+    AC_CHECK(logger.truncated_lines == 2u);
+    AC_CHECK(logger.write_failures == 0u);
+    ac_jsonl_logger_close(&logger);
+
+    ac_test_chain_start(&state, seed);
+    AC_CHECK(ac_test_verify_jsonl_file(path, &state));
+    AC_CHECK(state.lines == 4u && state.next_seq == 5u);
+    AC_CHECK(state.placeholders == 2u);
+    ac_test_remove_generations(path, 1u);
+}
+
+static void test_jsonl_log_write_failure(void)
+{
+    const char *path = "portable-jsonl-write-failure.jsonl";
+    AcJsonlLogger logger;
+    AcTestChainState state;
+    uint8_t seed[AC_SHA256_DIGEST_SIZE];
+    FILE *writable;
+
+    ac_test_remove_generations(path, 1u);
+    ac_test_jsonl_seed(seed);
+    AC_CHECK(ac_jsonl_logger_open(&logger, path, 4096u, 0u, 0u, false, seed));
+    ac_jsonl_logger_emit(&logger, AC_TEST_TIMESTAMP, "info", "kept", 1, "{}");
+
+    /* A stream opened for reading rejects writes like a full disk would. */
+    writable = logger.file;
+    logger.file = fopen(path, "rb");
+    AC_CHECK(logger.file != NULL);
+    ac_jsonl_logger_emit(&logger, AC_TEST_TIMESTAMP, "info", "lost", 1, "{}");
+    AC_CHECK(logger.write_failures == 1u);
+    AC_CHECK(logger.sequence == 2u);
+    if (logger.file != NULL) {
+        (void)fclose(logger.file);
+    }
+
+    /* Without a stream the logger reopens the path and resumes. */
+    logger.file = NULL;
+    ac_jsonl_logger_emit(&logger, AC_TEST_TIMESTAMP, "info", "resumed", 1, "{}");
+    AC_CHECK(logger.write_failures == 1u);
+    AC_CHECK(logger.sequence == 3u);
+    ac_jsonl_logger_close(&logger);
+    (void)fclose(writable);
+
+    /* The lost record leaves a gap that the failure counter accounts for. */
+    ac_test_chain_start(&state, seed);
+    AC_CHECK(!ac_test_verify_jsonl_file(path, &state));
+    AC_CHECK(state.lines == 1u);
+    ac_test_remove_generations(path, 1u);
+}
+
+static void test_jsonl_log_rotation(void)
+{
+    const char *path = "portable-jsonl-rotation.jsonl";
+    char rotated[128];
+    AcJsonlLogger logger;
+    AcTestChainState state;
+    uint8_t seed[AC_SHA256_DIGEST_SIZE];
+    uint8_t head[AC_SHA256_DIGEST_SIZE];
+    unsigned int index;
+    unsigned int generation;
+
+    ac_test_remove_generations(path, 64u);
+    ac_test_jsonl_seed(seed);
+
+    /* Every generation retained: the whole history verifies from the seed. */
+    AC_CHECK(ac_jsonl_logger_open(&logger, path, 4096u, 600u, 64u, false, seed));
+    ac_jsonl_logger_emit(
+        &logger, AC_TEST_TIMESTAMP, "info", "log_segment_opened", 0, "{\"schema\":5}");
+    for (index = 0; index < 20u; ++index) {
+        ac_jsonl_logger_emit(
+            &logger, AC_TEST_TIMESTAMP, "info", "scan_completed", 7, "{\"scan_id\":1}");
+        AC_CHECK(logger.bytes_written < 600u + 512u);
+    }
+    AC_CHECK(logger.write_failures == 0u);
+    ac_jsonl_logger_close(&logger);
+
+    generation = 0;
+    for (;;) {
+        (void)snprintf(rotated, sizeof(rotated), "%s.%u", path, generation + 1u);
+        if (!ac_test_file_exists(rotated)) {
+            break;
+        }
+        ++generation;
+    }
+    AC_CHECK(generation >= 3u);
+    ac_test_chain_start(&state, seed);
+    for (index = generation; index > 0u; --index) {
+        (void)snprintf(rotated, sizeof(rotated), "%s.%u", path, index);
+        AC_CHECK(ac_test_verify_jsonl_file(rotated, &state));
+    }
+    AC_CHECK(ac_test_verify_jsonl_file(path, &state));
+    AC_CHECK(state.segment_markers == generation);
+    AC_CHECK(state.next_seq == 22u + generation);
+    ac_test_remove_generations(path, 64u);
+
+    /* Two generations retained: older segments are deleted, the rest chain. */
+    AC_CHECK(ac_jsonl_logger_open(&logger, path, 4096u, 600u, 2u, false, seed));
+    for (index = 0; index < 40u; ++index) {
+        ac_jsonl_logger_emit(&logger, AC_TEST_TIMESTAMP, "info", "tick", 1, "{}");
+    }
+    ac_jsonl_logger_close(&logger);
+    AC_CHECK(ac_test_file_exists("portable-jsonl-rotation.jsonl.2"));
+    AC_CHECK(!ac_test_file_exists("portable-jsonl-rotation.jsonl.3"));
+    AC_CHECK(ac_test_last_chain("portable-jsonl-rotation.jsonl.2", head));
+    ac_test_chain_start(&state, head);
+    AC_CHECK(ac_test_verify_jsonl_file("portable-jsonl-rotation.jsonl.1", &state));
+    AC_CHECK(ac_test_verify_jsonl_file(path, &state));
+    AC_CHECK(state.segment_markers == 2u);
+    AC_CHECK(state.next_seq > 40u);
+    ac_test_remove_generations(path, 64u);
+
+    /* No generations: the active file is truncated, sequence continues. */
+    AC_CHECK(ac_jsonl_logger_open(&logger, path, 4096u, 600u, 0u, false, seed));
+    for (index = 0; index < 20u; ++index) {
+        ac_jsonl_logger_emit(&logger, AC_TEST_TIMESTAMP, "info", "tick", 1, "{}");
+        AC_CHECK(logger.bytes_written < 600u + 512u);
+    }
+    AC_CHECK(logger.sequence > 20u);
+    AC_CHECK(logger.write_failures == 0u);
+    ac_jsonl_logger_close(&logger);
+    AC_CHECK(!ac_test_file_exists("portable-jsonl-rotation.jsonl.1"));
+    {
+        size_t length = 0;
+        char *content = ac_test_read_file(path, &length);
+        const char *newline = content != NULL ? strchr(content, '\n') : NULL;
+        const char *marker =
+            content != NULL ? strstr(content, "\"reason\":\"size_limit\"") : NULL;
+
+        AC_CHECK(content != NULL && strncmp(content, "{\"seq\":", 7u) == 0);
+        AC_CHECK(strtoull(content != NULL ? content + 7 : "0", NULL, 10) > 1u);
+        AC_CHECK(marker != NULL && newline != NULL && marker < newline);
+        free(content);
+    }
+    ac_test_remove_generations(path, 64u);
+}
+
 typedef void (*AcPortableTestFunction)(void);
 
 typedef struct AcPortableTestCase {
@@ -1281,7 +1690,11 @@ static const AcPortableTestCase g_test_cases[] = {
     {"manifest_envelope_rotation", test_manifest_envelope_rotation},
     {"manifest_envelope_tamper", test_manifest_envelope_tamper},
     {"manifest_envelope_validity", test_manifest_envelope_validity},
-    {"manifest_envelope_malformed", test_manifest_envelope_malformed}
+    {"manifest_envelope_malformed", test_manifest_envelope_malformed},
+    {"jsonl_log_chain", test_jsonl_log_chain},
+    {"jsonl_log_placeholder", test_jsonl_log_placeholder},
+    {"jsonl_log_write_failure", test_jsonl_log_write_failure},
+    {"jsonl_log_rotation", test_jsonl_log_rotation}
 };
 
 int main(int argc, char **argv)
