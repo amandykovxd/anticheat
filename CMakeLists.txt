@@ -147,6 +147,13 @@ if(BUILD_TESTING)
     endif()
 endif()
 
+option(AC_BUILD_FUZZERS
+    "Build the fuzz targets in fuzz/ (libFuzzer with Clang, a replay driver otherwise)"
+    OFF)
+if(AC_BUILD_FUZZERS)
+    add_subdirectory(fuzz)
+endif()
+
 install(
     PROGRAMS
         tools/reference_receiver.py

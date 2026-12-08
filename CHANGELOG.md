@@ -26,6 +26,12 @@ that made the change.
   as drafts. `sign-existing-release` adds Sigstore bundles (no provenance) to
   releases published before it. SECURITY.md explains how to verify both
   ([#60](https://github.com/amandykovxd/anticheat/pull/60)).
+- Fuzzing with ClusterFuzzLite: libFuzzer targets in `fuzz/` for JSON
+  escaping, the module range index and PE integrity mask, the PE parser, the
+  signed manifest parser and Ed25519 verification, each checking invariants
+  beyond memory safety. Pull requests are fuzzed for five minutes and `main`
+  weekly; `-DAC_BUILD_FUZZERS=ON` builds the targets locally
+  ([#62](https://github.com/amandykovxd/anticheat/pull/62)).
 - `tools/demo.py` runs the whole pipeline (fixture, collector, shipper,
   receiver, verifier) on macOS or Linux in about five minutes. CTest runs it
   as `*.demo_end_to_end` ([#55](https://github.com/amandykovxd/anticheat/pull/55)).

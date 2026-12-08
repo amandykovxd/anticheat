@@ -32,7 +32,7 @@ jobs:
             -config-file .github/actionlint.yaml
 
       - name: Validate shell scripts
-        run: shellcheck tools/*.sh
+        run: shellcheck tools/*.sh .clusterfuzzlite/build.sh
 
   clang-tidy:
     name: clang-tidy
