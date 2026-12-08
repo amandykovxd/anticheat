@@ -352,6 +352,9 @@ Include:
 - minimal reproduction steps;
 - crash dump and matching symbols for kernel failures.
 
+We acknowledge a report within 7 days and aim to publish a fix and an advisory
+within 60 days. We credit reporters in the advisory unless they ask us not to.
+
 Relevant issue classes include:
 
 - kernel memory corruption;
