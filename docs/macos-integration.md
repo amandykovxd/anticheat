@@ -32,6 +32,13 @@ The installed executable is `out/install/macos/bin/anticheat`.
 ./out/install/macos/bin/anticheat --self --once --quiet
 ```
 
+Log size options match the Windows collector:
+
+| Option | Description |
+| --- | --- |
+| `--max-log-bytes <n>` | Rotate the active log once it reaches `n` bytes, `0..1073741824`; `0` disables rotation. Default `33554432`. Alias `--log-max-bytes`. |
+| `--log-generations <n>` | Keep `<log>.1` to `<log>.<n>`, `0..64`; `0` truncates instead. Default `5`. |
+
 The collector records:
 
 - executable path and process start time;

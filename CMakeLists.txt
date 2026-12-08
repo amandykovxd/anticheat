@@ -15,6 +15,7 @@ endfunction()
 add_library(anticheat_portable STATIC
     src/dedup.c
     src/ed25519.c
+    src/jsonl_log.c
     src/manifest_envelope.c
     src/pe.c
     src/ranges.c
@@ -65,6 +66,10 @@ if(BUILD_TESTING)
         manifest_envelope_tamper
         manifest_envelope_validity
         manifest_envelope_malformed
+        jsonl_log_chain
+        jsonl_log_placeholder
+        jsonl_log_write_failure
+        jsonl_log_rotation
     )
     foreach(test_case IN LISTS AC_PORTABLE_TEST_CASES)
         add_test(
@@ -213,6 +218,22 @@ if(APPLE)
                 macos.suspicious_executable_region
                 PROPERTIES LABELS "macos;integration" TIMEOUT 30
             )
+
+            add_test(
+                NAME macos.log_rotation
+                COMMAND
+                    ${CMAKE_COMMAND}
+                    "-DAC_EXECUTABLE=$<TARGET_FILE:anticheat>"
+                    "-DAC_PYTHON=${Python3_EXECUTABLE}"
+                    "-DAC_VERIFY_LOG=${CMAKE_CURRENT_SOURCE_DIR}/tools/verify_log.py"
+                    "-DAC_WORKING_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/macos-log-rotation"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_macos_log_rotation.cmake"
+            )
+            set_tests_properties(
+                macos.log_rotation
+                PROPERTIES LABELS "macos;integration" TIMEOUT 30
+            )
+
             add_test(
                 NAME macos.demo_end_to_end
                 COMMAND

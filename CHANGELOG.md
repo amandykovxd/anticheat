@@ -7,6 +7,23 @@ that made the change.
 
 ## [Unreleased]
 
+### Fixed
+
+- The Linux and macOS collectors no longer drop an oversized record after
+  taking its sequence number. They write a `details_too_large` placeholder,
+  count `log_truncated_lines` and `log_write_failures` (failed `fwrite` or
+  `fflush`), and report both in `agent_stopped`, like the Windows collector
+  ([#49](https://github.com/amandykovxd/anticheat/issues/49)).
+
+### Added
+
+- `--max-log-bytes` (alias `--log-max-bytes`) and `--log-generations` for the
+  Linux and macOS collectors, with the Windows defaults (32 MiB, 5
+  generations). Rotation renames `events.jsonl` to `events.jsonl.1` and keeps
+  the sequence and hash chain, so `tools/telemetry_shipper.py` and
+  `tools/verify_log.py` follow it as on Windows
+  ([#49](https://github.com/amandykovxd/anticheat/issues/49)).
+
 ## [0.5.0] - 2026-12-08
 
 ### Security
