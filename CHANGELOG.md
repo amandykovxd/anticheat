@@ -28,7 +28,8 @@ that made the change.
   sidecar for the running Windows game. They are examples, not a production
   SDK. `tests/test_integrations.py` (CTest `integrations.engine_examples`)
   checks every flag and route they use against `src/main.c`, the tools and the
-  receiver, and runs the backend against a live receiver.
+  receiver, and runs the backend against a live receiver
+  ([#72](https://github.com/amandykovxd/anticheat/pull/72)).
 - **Signed releases with build provenance.** The new `release` workflow builds
   the packages from a `v*` tag and attaches `SHA256SUMS`, a Sigstore bundle
   per file and SLSA provenance (`multiple.intoto.jsonl`); new releases start
