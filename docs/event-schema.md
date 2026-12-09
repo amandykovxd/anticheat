@@ -824,6 +824,31 @@ when an observed file is absent from the pinned manifest or its SHA-256 does
 not match. A driver whose file cannot be hashed is `medium`. These remain
 signals because the endpoint can tamper with user-mode observations.
 
+Both events carry `path`, `file_sha256` (`null` when the file was not
+hashed), `file_size`, `manifest_sha256`, and `reason`. A manifest entry is
+found by kind and file name (case-insensitive) and then checked in this
+order; the first failed check is the `reason`:
+
+| `reason` | Severity | Meaning |
+| --- | --- | --- |
+| `module_not_in_manifest`, `driver_not_in_manifest` | `high` | No entry of this kind names the file. |
+| `manifest_size_mismatch` | `high` | The entry has `size=` and the file size differs. Decided from file metadata before the file is read: `file_sha256` is `null` and the file is not hashed. Adds `expected_size`. |
+| `manifest_hash_mismatch` | `high` | The SHA-256 differs. |
+| `manifest_path_mismatch` | `medium` | The bytes match, but the entry has `path=` and the file was loaded from another location. Adds `expected_path` (the `path=` value, `/`-separated, relative to the application directory). |
+| `driver_hash_unavailable` | `medium` | A driver that could not be hashed. |
+
+`manifest_path_mismatch` is `medium` because the file is authentic; it
+signals a copy loaded from an unexpected directory, for example a planted
+DLL search-order copy. The application directory is the directory of the
+target's main executable as the collector observes it; paths compare
+case-insensitively, without resolving links, short names, or junctions, so a
+legitimate load through such an alias is reported rather than accepted.
+
+For modules, the size check runs when a module's integrity baseline is
+built, so a module too large or unreadable for the baseline is still checked
+against `size=`. The `module_identity_observed` event of the same module
+follows only when the baseline succeeds.
+
 `loaded_kernel_driver_observed` contains image base, normalized path, optional
 SHA-256, file size, and source `psapi_startup_snapshot`.
 `loaded_kernel_driver_snapshot_completed` reports inventory completeness and

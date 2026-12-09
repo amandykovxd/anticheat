@@ -131,9 +131,10 @@ kernel driver snapshot. The signed format carries the application name, build
 ID, monotonic sequence, and validity window; the collector accepts up to eight
 rotation keys and rejects sequences below the control-plane floor. The
 reference receiver keeps a per-application sequence ledger and rejects
-rollback and conflicting build IDs. Remaining: manifest identity inside the
-attestation response, per-file size and path constraints, and Authenticode
-publisher constraints.
+rollback and conflicting build IDs. Signed entries may also pin the exact file
+size and the path relative to the application directory. Remaining: manifest
+identity inside the attestation response and Authenticode publisher
+constraints.
 
 Deliverables:
 

@@ -1,0 +1,2 @@
+# Byte-exact fixtures shared by the C and Python tests.
+tests/fixtures/** -text

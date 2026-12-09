@@ -28,6 +28,9 @@ MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 MAX_ENTRIES = 8192
 MAX_SEQUENCE = 2**63 - 1
 MAX_TIMESTAMP = 2**63 - 1
+MAX_FILE_SIZE = 2**63 - 1
+MAX_NAME_BYTES = 259
+MAX_PATH_BYTES = 259
 APPLICATION_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 DECIMAL_RE = re.compile(r"(0|[1-9][0-9]{0,18})")
@@ -168,9 +171,26 @@ def ed25519_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
 
 @dataclass(frozen=True)
 class ManifestEntry:
+    """One entry line.
+
+    ``size`` is the exact file size in bytes; ``path`` is the '/'-separated
+    path relative to the application directory (the directory that contains
+    the target's main executable), ending in ``file_name``. Both are optional.
+    """
+
     kind: str
     sha256: str
     file_name: str
+    size: int | None = None
+    path: str | None = None
+
+    def render(self) -> str:
+        line = f"{self.kind} {self.sha256} {self.file_name}"
+        if self.size is not None:
+            line += f" size={self.size}"
+        if self.path is not None:
+            line += f" path={self.path}"
+        return line
 
 
 @dataclass(frozen=True)
@@ -201,15 +221,69 @@ def key_id(public_key: bytes) -> str:
     return hashlib.sha256(public_key).hexdigest()[:16]
 
 
+def _valid_name(name: str) -> bool:
+    try:
+        encoded = name.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return (
+        bool(name)
+        and len(encoded) <= MAX_NAME_BYTES
+        and not any(byte <= 0x20 or byte == 0x7F for byte in encoded)
+        and not any(character in name for character in "/\\:")
+    )
+
+
 def _validate_file_name(name: str) -> None:
-    encoded = name.encode("utf-8")
-    if (
-        not name
-        or len(encoded) > 259
-        or any(byte <= 0x20 or byte == 0x7F for byte in encoded)
-        or any(character in name for character in "/\\:")
-    ):
+    if not _valid_name(name):
         raise ManifestError("malformed", f"invalid manifest file name: {name!r}")
+
+
+def _validate_relative_path(path: str, file_name: str) -> None:
+    """Mirror of ac_envelope_relative_path in src/manifest_envelope.c."""
+    try:
+        encoded = path.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ManifestError("malformed", f"invalid manifest path: {path!r}") from error
+    segments = path.split("/")
+    if (
+        not path
+        or len(encoded) > MAX_PATH_BYTES
+        or any(not _valid_name(segment) or segment in (".", "..") for segment in segments)
+        or segments[-1] != file_name
+    ):
+        raise ManifestError("malformed", f"invalid manifest path: {path!r}")
+
+
+def _validate_entry(entry: ManifestEntry) -> None:
+    if entry.kind not in ENTRY_KINDS:
+        raise ManifestError("malformed", f"unknown entry kind: {entry.kind!r}")
+    if SHA256_RE.fullmatch(entry.sha256) is None:
+        raise ManifestError("malformed", "entry digest must be lowercase SHA-256")
+    _validate_file_name(entry.file_name)
+    if entry.size is not None and (
+        type(entry.size) is not int or not 0 <= entry.size <= MAX_FILE_SIZE
+    ):
+        raise ManifestError("malformed", f"invalid size for {entry.file_name}")
+    if entry.path is not None:
+        _validate_relative_path(entry.path, entry.file_name)
+
+
+def parse_entry_line(line: str) -> ManifestEntry:
+    """Parse `<kind> <sha256> <name>[ size=<n>][ path=<rel>]` without validation."""
+    parts = line.split(" ")
+    if len(parts) < 3:
+        raise ManifestError("malformed", f"invalid entry line: {line!r}")
+    size: int | None = None
+    path: str | None = None
+    attributes = parts[3:]
+    if attributes and attributes[0].startswith("size="):
+        size = _parse_decimal(attributes.pop(0)[5:], "size", MAX_FILE_SIZE)
+    if attributes and attributes[0].startswith("path="):
+        path = attributes.pop(0)[5:]
+    if attributes:
+        raise ManifestError("malformed", f"unknown or misplaced entry attribute in {line!r}")
+    return ManifestEntry(parts[0], parts[1], parts[2], size, path)
 
 
 def _validate_entries(entries: Sequence[ManifestEntry]) -> None:
@@ -219,11 +293,7 @@ def _validate_entries(entries: Sequence[ManifestEntry]) -> None:
         raise ManifestError("malformed", "manifest contains too many entries")
     seen: set[tuple[str, str]] = set()
     for entry in entries:
-        if entry.kind not in ENTRY_KINDS:
-            raise ManifestError("malformed", f"unknown entry kind: {entry.kind!r}")
-        if SHA256_RE.fullmatch(entry.sha256) is None:
-            raise ManifestError("malformed", "entry digest must be lowercase SHA-256")
-        _validate_file_name(entry.file_name)
+        _validate_entry(entry)
         # The Windows collector compares names case-insensitively.
         identity = (entry.kind, entry.file_name.lower())
         if identity in seen:
@@ -262,7 +332,7 @@ def render_body(
         f"not-before {not_before}",
         f"not-after {not_after}",
     ]
-    lines.extend(f"{entry.kind} {entry.sha256} {entry.file_name}" for entry in entries)
+    lines.extend(entry.render() for entry in entries)
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
@@ -321,10 +391,7 @@ def parse_and_verify(
         values.append(parts[1])
     entries: list[ManifestEntry] = []
     for line in lines[6:]:
-        parts = line.split(" ")
-        if len(parts) != 3:
-            raise ManifestError("malformed", "manifest entries contain three fields")
-        entries.append(ManifestEntry(parts[0], parts[1], parts[2]))
+        entries.append(parse_entry_line(line))
 
     application, build_id = values[0], values[1]
     sequence = _parse_decimal(values[2], "sequence", MAX_SEQUENCE)
@@ -352,17 +419,91 @@ def parse_and_verify(
 
 
 def read_entries(path: Path) -> list[ManifestEntry]:
-    """Read v1 manifest lines (`module|driver <sha256> <name>`)."""
+    """Read entry lines (`module|driver <sha256> <name>[ size=<n>][ path=<rel>]`).
+
+    The v1 three-field form is accepted unchanged; the optional attributes use
+    the same syntax as the signed document.
+    """
     entries: list[ManifestEntry] = []
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or line == "ac-manifest-v1":
             continue
-        parts = line.split()
-        if len(parts) != 3:
-            raise ManifestError("malformed", f"invalid entry line: {line!r}")
-        entries.append(ManifestEntry(parts[0], parts[1].lower(), parts[2]))
+        entry = parse_entry_line(" ".join(line.split()))
+        entries.append(
+            ManifestEntry(entry.kind, entry.sha256.lower(), entry.file_name, entry.size, entry.path)
+        )
     return entries
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def annotate_entries(
+    entries: Sequence[ManifestEntry],
+    root: Path,
+    *,
+    with_size: bool,
+) -> tuple[list[ManifestEntry], list[str]]:
+    """Add `path=` (and `size=` when requested) from the files under `root`.
+
+    `root` is the application directory: the directory that will contain the
+    target's main executable on the endpoint. Each entry is located by a
+    case-insensitive file-name match among the regular files under `root`
+    (symbolic links are not followed). An entry whose name matches no file is
+    returned unchanged and listed as unresolved; a name that matches more than
+    one file, a file whose SHA-256 differs from the entry, or a value that
+    contradicts one already given in the entries file is an error.
+    """
+    if not root.is_dir():
+        raise ManifestError("entry_resolution", f"--root {root} is not a directory")
+    found: dict[str, list[Path]] = {}
+    for directory, directories, files in os.walk(root, followlinks=False):
+        directories.sort()
+        for name in sorted(files):
+            candidate = Path(directory) / name
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            found.setdefault(name.lower(), []).append(candidate)
+
+    annotated: list[ManifestEntry] = []
+    unresolved: list[str] = []
+    for entry in entries:
+        candidates = found.get(entry.file_name.lower(), [])
+        if not candidates:
+            annotated.append(entry)
+            unresolved.append(entry.file_name)
+            continue
+        if len(candidates) > 1:
+            listed = ", ".join(str(candidate.relative_to(root)) for candidate in candidates)
+            raise ManifestError(
+                "entry_resolution", f"{entry.file_name} is ambiguous under --root: {listed}"
+            )
+        location = candidates[0]
+        if _file_sha256(location) != entry.sha256:
+            raise ManifestError(
+                "entry_resolution",
+                f"{location} does not match the SHA-256 listed for {entry.file_name}",
+            )
+        # The last segment is the entry's own spelling; Windows compares paths
+        # case-insensitively.
+        relative = "/".join((*location.relative_to(root).parts[:-1], entry.file_name))
+        size = location.stat().st_size if with_size else entry.size
+        if entry.path is not None and entry.path != relative:
+            raise ManifestError(
+                "entry_resolution", f"{entry.file_name}: path={entry.path} but found {relative}"
+            )
+        if entry.size is not None and size != entry.size:
+            raise ManifestError(
+                "entry_resolution", f"{entry.file_name}: size={entry.size} but found {size}"
+            )
+        annotated.append(ManifestEntry(entry.kind, entry.sha256, entry.file_name, size, relative))
+    return annotated, unresolved
 
 
 def _read_hex_file(path: Path, size: int) -> bytes:
@@ -399,20 +540,29 @@ def _command_keygen(arguments: argparse.Namespace) -> int:
 def _command_sign(arguments: argparse.Namespace) -> int:
     seed = _read_hex_file(arguments.private_key, 32)
     not_before = int(time.time()) if arguments.not_before is None else arguments.not_before
+    entries = read_entries(arguments.entries)
+    unresolved: list[str] | None = None
+    if arguments.root is not None:
+        entries, unresolved = annotate_entries(
+            entries, arguments.root, with_size=arguments.with_size
+        )
     body = render_body(
         arguments.application,
         arguments.build_id.lower(),
         arguments.sequence,
         not_before,
         arguments.not_after,
-        read_entries(arguments.entries),
+        entries,
     )
     signed = sign_manifest(body, seed)
     arguments.output.write_bytes(signed)
-    print(json.dumps({
+    summary: dict[str, object] = {
         "key_id": key_id(ed25519_public_key(seed)),
         "manifest_sha256": hashlib.sha256(signed).hexdigest(),
-    }))
+    }
+    if unresolved is not None:
+        summary["unresolved"] = unresolved
+    print(json.dumps(summary))
     return 0
 
 
@@ -450,6 +600,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     sign.add_argument("--not-before", type=int)
     sign.add_argument("--not-after", type=int, required=True)
     sign.add_argument("--output", type=Path, required=True)
+    sign.add_argument(
+        "--root",
+        type=Path,
+        help="application directory: add path= to every entry found under it",
+    )
+    sign.add_argument(
+        "--with-size",
+        action="store_true",
+        help="also add size= to every entry found under --root",
+    )
     sign.set_defaults(handler=_command_sign)
 
     verify = commands.add_parser("verify", help="verify a signed manifest")
@@ -466,6 +626,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     identify.set_defaults(handler=_command_key_id)
 
     arguments = parser.parse_args(argv)
+    if arguments.command == "sign" and arguments.with_size and arguments.root is None:
+        parser.error("--with-size requires --root")
     try:
         return int(arguments.handler(arguments))
     except ManifestError as error:

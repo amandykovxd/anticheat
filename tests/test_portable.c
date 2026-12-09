@@ -996,32 +996,56 @@ static const char g_manifest_v2_noncanonical[] =
     "770a48dae6a6fc7aab765f003a9aab5dc44a53b4b2d6cb8bb45dc75d8e054cda85"
     "d91e7d7be3ba51f76df1b13cb914708\n";
 
+/* Signed by tools/manifest_tool.py (seed A) with size= and path= attributes;
+   tests/test_manifest_tool.py checks the same bytes. */
+static const char g_manifest_v2_attributes[] =
+    "ac-manifest-v2\n"
+    "application game\n"
+    "build-id ababababababababababababababababababababababababababababa"
+    "bababab\n"
+    "sequence 9\n"
+    "not-before 1700000000\n"
+    "not-after 1900000000\n"
+    "module 11111111111111111111111111111111111111111111111111111111111"
+    "11111 game.exe size=1048576 path=game.exe\n"
+    "module 22222222222222222222222222222222222222222222222222222222222"
+    "22222 client.dll size=4096 path=bin/x64/client.dll\n"
+    "driver 33333333333333333333333333333333333333333333333333333333333"
+    "33333 AcTelemetry.sys\n"
+    "module 44444444444444444444444444444444444444444444444444444444444"
+    "44444 plugin.dll path=plugins/plugin.dll\n"
+    "signature ed25519 56475aa75463474c 02f4f9e70a92e415ae7ba4deb7e7df3"
+    "795471f6d3697b0218190d0a01ab489a4a3f9b222c45cf451b08c005ad3aea8bca"
+    "5458b6af6915f742a43884d01e2f80c\n";
+
+#define AC_TEST_MANIFEST_SINK_ENTRIES 4u
+
 typedef struct AcTestManifestSink {
     size_t modules;
     size_t drivers;
     size_t reject_after;
     bool saw_driver_name;
     uint8_t first_digest[AC_SHA256_DIGEST_SIZE];
+    AcManifestEnvelopeEntry entries[AC_TEST_MANIFEST_SINK_ENTRIES];
 } AcTestManifestSink;
 
-static bool ac_test_manifest_entry(
-    void *user,
-    AcManifestEnvelopeEntryKind kind,
-    const uint8_t sha256[AC_SHA256_DIGEST_SIZE],
-    const char *file_name)
+static bool ac_test_manifest_entry(void *user, const AcManifestEnvelopeEntry *entry)
 {
     AcTestManifestSink *sink = (AcTestManifestSink *)user;
     const size_t seen = sink->modules + sink->drivers;
 
     if (seen == 0) {
-        memcpy(sink->first_digest, sha256, AC_SHA256_DIGEST_SIZE);
+        memcpy(sink->first_digest, entry->sha256, AC_SHA256_DIGEST_SIZE);
     }
     if (sink->reject_after != 0 && seen >= sink->reject_after) {
         return false;
     }
-    if (kind == AC_MANIFEST_ENVELOPE_DRIVER) {
+    if (seen < AC_TEST_MANIFEST_SINK_ENTRIES) {
+        sink->entries[seen] = *entry;
+    }
+    if (entry->kind == AC_MANIFEST_ENVELOPE_DRIVER) {
         ++sink->drivers;
-        sink->saw_driver_name = strcmp(file_name, "AcTelemetry.sys") == 0;
+        sink->saw_driver_name = strcmp(entry->file_name, "AcTelemetry.sys") == 0;
     } else {
         ++sink->modules;
     }
@@ -1245,6 +1269,133 @@ static void test_manifest_envelope_malformed(void)
                  g_manifest_v2_key_a, length, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
              AC_MANIFEST_ENVELOPE_ENTRY_REJECTED);
     AC_CHECK(envelope.entry_count == 0u);
+}
+
+static void test_manifest_envelope_attributes(void)
+{
+    const char *const keys[] = {g_manifest_key_a};
+    const size_t length = sizeof(g_manifest_v2_attributes) - 1u;
+    const char *size_text = strstr(g_manifest_v2_attributes, "size=4096");
+    char copy[sizeof(g_manifest_v2_attributes)];
+    AcManifestEnvelope envelope;
+    AcTestManifestSink sink;
+
+    memset(&sink, 0, sizeof(sink));
+    AC_CHECK(ac_test_verify_manifest(
+                 g_manifest_v2_attributes, length, keys, 1u, 1800000000u, 9u, &envelope, &sink) ==
+             AC_MANIFEST_ENVELOPE_OK);
+    AC_CHECK(envelope.entry_count == 4u && sink.modules == 3u && sink.drivers == 1u);
+
+    AC_CHECK(strcmp(sink.entries[0].file_name, "game.exe") == 0);
+    AC_CHECK(sink.entries[0].has_size && sink.entries[0].size == 1048576u);
+    AC_CHECK(strcmp(sink.entries[0].path, "game.exe") == 0);
+
+    AC_CHECK(sink.entries[1].has_size && sink.entries[1].size == 4096u);
+    AC_CHECK(strcmp(sink.entries[1].path, "bin/x64/client.dll") == 0);
+
+    /* No attributes: the entry is constrained by name and digest only. */
+    AC_CHECK(sink.entries[2].kind == AC_MANIFEST_ENVELOPE_DRIVER);
+    AC_CHECK(!sink.entries[2].has_size && sink.entries[2].size == 0u);
+    AC_CHECK(sink.entries[2].path[0] == '\0');
+
+    AC_CHECK(!sink.entries[3].has_size);
+    AC_CHECK(strcmp(sink.entries[3].path, "plugins/plugin.dll") == 0);
+
+    /* The attributes are covered by the signature. */
+    AC_CHECK(size_text != NULL);
+    if (size_text != NULL) {
+        memcpy(copy, g_manifest_v2_attributes, sizeof(copy));
+        copy[(size_t)(size_text - g_manifest_v2_attributes) + 5u] = '5';
+        memset(&sink, 0, sizeof(sink));
+        AC_CHECK(ac_test_verify_manifest(
+                     copy, length, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
+                 AC_MANIFEST_ENVELOPE_BAD_SIGNATURE);
+        AC_CHECK(sink.modules == 0u);
+    }
+}
+
+/* Renders a parsed entry back into its canonical line. */
+static size_t ac_test_render_entry(
+    const AcManifestEnvelopeEntry *entry,
+    char *output,
+    size_t capacity)
+{
+    char digest[AC_SHA256_HEX_SIZE];
+    int written;
+
+    ac_sha256_to_hex(entry->sha256, digest);
+    written = snprintf(
+        output,
+        capacity,
+        "%s %s %s",
+        entry->kind == AC_MANIFEST_ENVELOPE_DRIVER ? "driver" : "module",
+        digest,
+        entry->file_name);
+    if (written > 0 && (size_t)written < capacity && entry->has_size) {
+        written += snprintf(
+            output + written,
+            capacity - (size_t)written,
+            " size=%llu",
+            (unsigned long long)entry->size);
+    }
+    if (written > 0 && (size_t)written < capacity && entry->path[0] != '\0') {
+        written += snprintf(
+            output + written,
+            capacity - (size_t)written,
+            " path=%s",
+            entry->path);
+    }
+    return written > 0 && (size_t)written < capacity ? (size_t)written : 0u;
+}
+
+/* Runs tests/fixtures/manifest_entry_cases.txt, which tests/test_manifest_tool.py
+   runs through the Python tool as well. */
+static void test_manifest_envelope_entry_grammar(void)
+{
+    FILE *file = fopen(AC_TEST_SOURCE_DIR "/tests/fixtures/manifest_entry_cases.txt", "rb");
+    char line[2048];
+    char rendered[2048];
+    size_t accepted = 0;
+    size_t rejected = 0;
+    AcManifestEnvelopeEntry null_entry;
+
+    AC_CHECK(file != NULL);
+    if (file == NULL) {
+        return;
+    }
+    while (fgets(line, (int)sizeof(line), file) != NULL) {
+        size_t length = strlen(line);
+        const char *tab = strchr(line, '\t');
+        AcManifestEnvelopeEntry entry;
+        size_t entry_length;
+        bool parsed;
+
+        if (line[0] == '#') {
+            continue;
+        }
+        AC_CHECK(length != 0 && line[length - 1u] == '\n' && tab != NULL);
+        if (length == 0 || line[length - 1u] != '\n' || tab == NULL) {
+            break;
+        }
+        line[--length] = '\0';
+        entry_length = length - (size_t)(tab + 1 - line);
+        parsed = ac_manifest_envelope_parse_entry(tab + 1, entry_length, &entry);
+        if (strncmp(line, "accept\t", 7u) == 0) {
+            AC_CHECK(parsed);
+            AC_CHECK(ac_test_render_entry(&entry, rendered, sizeof(rendered)) == entry_length);
+            AC_CHECK(memcmp(rendered, tab + 1, entry_length) == 0);
+            ++accepted;
+        } else {
+            AC_CHECK(strncmp(line, "reject\t", 7u) == 0);
+            AC_CHECK(!parsed);
+            AC_CHECK(entry.file_name[0] == '\0' && !entry.has_size && entry.path[0] == '\0');
+            ++rejected;
+        }
+    }
+    AC_CHECK(fclose(file) == 0);
+    AC_CHECK(accepted >= 10u && rejected >= 20u);
+    AC_CHECK(!ac_manifest_envelope_parse_entry(NULL, 0u, &null_entry));
+    AC_CHECK(!ac_manifest_envelope_parse_entry("module", 6u, NULL));
 }
 
 /* JSON Lines logger shared by the Linux and macOS collectors. The tests write
@@ -1691,6 +1842,8 @@ static const AcPortableTestCase g_test_cases[] = {
     {"manifest_envelope_tamper", test_manifest_envelope_tamper},
     {"manifest_envelope_validity", test_manifest_envelope_validity},
     {"manifest_envelope_malformed", test_manifest_envelope_malformed},
+    {"manifest_envelope_attributes", test_manifest_envelope_attributes},
+    {"manifest_envelope_entry_grammar", test_manifest_envelope_entry_grammar},
     {"jsonl_log_chain", test_jsonl_log_chain},
     {"jsonl_log_placeholder", test_jsonl_log_placeholder},
     {"jsonl_log_write_failure", test_jsonl_log_write_failure},

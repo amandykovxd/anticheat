@@ -17,6 +17,21 @@ that made the change.
   on any finding
   ([#82](https://github.com/amandykovxd/anticheat/pull/82)).
 
+### Added
+
+- **Signed manifest entries can pin file size and location.** An
+  `ac-manifest-v2` entry takes optional `size=<bytes>` and
+  `path=<path relative to the application directory>` attributes. The
+  collector checks the size from file metadata before hashing and reports
+  `manifest_size_mismatch` (`high`) without reading the file, and reports an
+  authentic file loaded from another directory as `manifest_path_mismatch`
+  (`medium`), in `module_manifest_violation` and
+  `kernel_driver_manifest_violation`. Unknown attributes make the manifest
+  `malformed`; manifests without attributes are unchanged.
+  `manifest_tool.py sign` gains `--root` and `--with-size` to fill the
+  attributes from a release directory
+  ([#83](https://github.com/amandykovxd/anticheat/pull/83)).
+
 ## [0.6.0] - 2026-12-09
 
 ### Changed

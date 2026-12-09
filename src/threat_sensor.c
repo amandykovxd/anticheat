@@ -23,7 +23,7 @@
 #define AC_DRIVER_PATH_WIDE_CAPACITY 1024u
 #define AC_DRIVER_PATH_UTF8_CAPACITY 3072u
 #define AC_DRIVER_PATH_ESCAPED_CAPACITY 6144u
-#define AC_DRIVER_DETAILS_CAPACITY 6656u
+#define AC_DRIVER_DETAILS_CAPACITY (AC_DRIVER_PATH_ESCAPED_CAPACITY + AC_MANIFEST_CONSTRAINT_JSON_SIZE + 512u)
 #define AC_STATUS_NO_MORE_ENTRIES ((LONG)0x8000001aL)
 #define AC_SYSTEM_CODE_INTEGRITY_INFORMATION 103u
 #define AC_CI_OPTION_ENABLED 0x00000001u
@@ -69,6 +69,7 @@ typedef struct AcDriverSnapshotBuffers {
     char path_utf8[AC_DRIVER_PATH_UTF8_CAPACITY];
     char escaped_path[AC_DRIVER_PATH_ESCAPED_CAPACITY];
     char details[AC_DRIVER_DETAILS_CAPACITY];
+    char constraint[AC_MANIFEST_CONSTRAINT_JSON_SIZE];
 } AcDriverSnapshotBuffers;
 
 static const char *ac_configured_state_name(AcConfiguredState state)
@@ -406,11 +407,25 @@ static bool ac_normalize_driver_path(
     return wcscpy_s(destination, destination_count, source) == 0;
 }
 
+static bool ac_driver_file_size(const wchar_t *path, uint64_t *size_out)
+{
+    WIN32_FILE_ATTRIBUTE_DATA attributes;
+
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &attributes) ||
+        (attributes.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return false;
+    }
+    *size_out = ((uint64_t)attributes.nFileSizeHigh << 32) |
+                (uint64_t)attributes.nFileSizeLow;
+    return true;
+}
+
 void ac_threat_sensor_report_driver_snapshot(
     AcThreatSensor *sensor,
     AcLogger *logger,
     DWORD target_pid,
-    const AcManifest *manifest)
+    const AcManifest *manifest,
+    const wchar_t *application_root)
 {
     LPVOID *drivers = NULL;
     DWORD capacity = AC_DRIVER_SNAPSHOT_INITIAL;
@@ -459,6 +474,7 @@ void ac_threat_sensor_report_driver_snapshot(
         char digest[AC_SHA256_HEX_SIZE];
         uint64_t file_size = 0;
         bool hash_available = false;
+        AcManifestMatch size_match = AC_MANIFEST_NOT_LISTED;
         const DWORD path_length = GetDeviceDriverFileNameW(
             drivers[index],
             buffers->kernel_path,
@@ -478,9 +494,21 @@ void ac_threat_sensor_report_driver_snapshot(
                 AC_DRIVER_PATH_WIDE_CAPACITY,
                 buffers->kernel_path);
         }
-        hash_available = ac_hash_file(buffers->file_path, digest, &file_size);
-        if (hash_available) {
-            ++hashes_available;
+        /* A size= constraint is decided from file metadata first; a driver
+           that violates it is reported without reading the file. */
+        if (manifest != NULL && manifest->trusted &&
+            ac_driver_file_size(buffers->file_path, &file_size)) {
+            size_match = ac_manifest_match_size(
+                manifest,
+                AC_MANIFEST_DRIVER,
+                buffers->file_path,
+                file_size);
+        }
+        if (size_match != AC_MANIFEST_SIZE_MISMATCH) {
+            hash_available = ac_hash_file(buffers->file_path, digest, &file_size);
+            if (hash_available) {
+                ++hashes_available;
+            }
         }
         if (!ac_wide_to_utf8(
                 buffers->file_path,
@@ -517,19 +545,36 @@ void ac_threat_sensor_report_driver_snapshot(
             buffers->details);
 
         if (manifest != NULL && manifest->trusted) {
-            const AcManifestMatch match = hash_available
-                ? ac_manifest_match_hex(
-                    manifest,
-                    AC_MANIFEST_DRIVER,
-                    buffers->file_path,
-                    digest)
-                : AC_MANIFEST_HASH_MISMATCH;
+            const AcManifestMatch match =
+                size_match == AC_MANIFEST_SIZE_MISMATCH
+                    ? AC_MANIFEST_SIZE_MISMATCH
+                    : hash_available
+                        ? ac_manifest_match_hex(
+                            manifest,
+                            AC_MANIFEST_DRIVER,
+                            application_root,
+                            buffers->file_path,
+                            file_size,
+                            digest)
+                        : AC_MANIFEST_HASH_MISMATCH;
+            const bool unhashed =
+                !hash_available && match != AC_MANIFEST_SIZE_MISMATCH;
+
             if (match != AC_MANIFEST_AUTHORIZED) {
+                ac_manifest_constraint_json(
+                    ac_manifest_lookup(
+                        manifest,
+                        AC_MANIFEST_DRIVER,
+                        buffers->file_path),
+                    match,
+                    buffers->constraint,
+                    sizeof(buffers->constraint));
                 (void)snprintf(
                     buffers->details,
                     AC_DRIVER_DETAILS_CAPACITY,
                     "{\"image_base\":\"0x%" PRIxPTR
                     "\",\"path\":\"%s\",\"file_sha256\":%s%s%s,"
+                    "\"file_size\":%" PRIu64 ",%s"
                     "\"manifest_sha256\":\"%s\",\"reason\":\"%s\","
                     "\"verdict\":\"signal_only\"}",
                     (uintptr_t)drivers[index],
@@ -537,16 +582,17 @@ void ac_threat_sensor_report_driver_snapshot(
                     hash_available ? "\"" : "null",
                     hash_available ? digest : "",
                     hash_available ? "\"" : "",
+                    file_size,
+                    buffers->constraint,
                     manifest->file_sha256,
-                    !hash_available
+                    unhashed
                         ? "driver_hash_unavailable"
-                        : match == AC_MANIFEST_HASH_MISMATCH
-                            ? "manifest_hash_mismatch"
-                            : "driver_not_in_manifest");
+                        : ac_manifest_match_reason(match, AC_MANIFEST_DRIVER));
                 ac_log_event(
                     logger,
-                    hash_available
-                        ? AC_SEVERITY_HIGH : AC_SEVERITY_MEDIUM,
+                    unhashed
+                        ? AC_SEVERITY_MEDIUM
+                        : ac_manifest_violation_severity(match),
                     "kernel_driver_manifest_violation",
                     target_pid,
                     buffers->details);

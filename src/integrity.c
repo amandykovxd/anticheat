@@ -638,7 +638,7 @@ static void ac_integrity_report_module_event(
     AcDedupDecision decision;
     char path_utf8[MAX_PATH * 3];
     char escaped_path[MAX_PATH * 6];
-    char details[MAX_PATH * 6 + 1024];
+    char details[MAX_PATH * 6 + AC_MANIFEST_CONSTRAINT_JSON_SIZE + 1024];
     uint64_t fingerprint;
 
     if (!ac_wide_to_utf8(baseline->path, path_utf8, sizeof(path_utf8))) {
@@ -681,7 +681,7 @@ static void ac_integrity_report_identity(
     AcScanStats *stats)
 {
     char digest[AC_SHA256_HEX_SIZE];
-    char extra[512];
+    char extra[AC_MANIFEST_CONSTRAINT_JSON_SIZE + 512];
 
     if (baseline->identity_reported) {
         return;
@@ -713,28 +713,38 @@ static void ac_integrity_report_identity(
     if (context->policy.manifest != NULL &&
         context->policy.manifest->trusted &&
         !baseline->manifest_reported) {
+        const AcManifest *manifest = context->policy.manifest;
         const AcManifestMatch match = ac_manifest_match(
-            context->policy.manifest,
+            manifest,
             AC_MANIFEST_MODULE,
+            target->directory,
             baseline->path,
+            baseline->file_size,
             baseline->file_sha256);
 
         if (match != AC_MANIFEST_AUTHORIZED) {
+            char constraint[AC_MANIFEST_CONSTRAINT_JSON_SIZE];
+
+            ac_manifest_constraint_json(
+                ac_manifest_lookup(manifest, AC_MANIFEST_MODULE, baseline->path),
+                match,
+                constraint,
+                sizeof(constraint));
             (void)snprintf(
                 extra,
                 sizeof(extra),
-                "\"file_sha256\":\"%s\","
+                "\"file_sha256\":\"%s\",\"file_size\":%" PRIu64 ",%s"
                 "\"manifest_sha256\":\"%s\","
                 "\"reason\":\"%s\",",
                 digest,
-                context->policy.manifest->file_sha256,
-                match == AC_MANIFEST_HASH_MISMATCH
-                    ? "manifest_hash_mismatch"
-                    : "module_not_in_manifest");
+                baseline->file_size,
+                constraint,
+                manifest->file_sha256,
+                ac_manifest_match_reason(match, AC_MANIFEST_MODULE));
             ac_integrity_report_module_event(
                 context,
                 target->pid,
-                AC_SEVERITY_HIGH,
+                ac_manifest_violation_severity(match),
                 "module_manifest_violation",
                 baseline,
                 scan_id,
@@ -743,6 +753,57 @@ static void ac_integrity_report_identity(
         }
         baseline->manifest_reported = true;
     }
+}
+
+/*
+ * Compares the manifest's size= constraint with file metadata before the
+ * baseline reads and hashes the file, so a replaced module is reported even
+ * when it is too large or unreadable for the integrity baseline.
+ */
+static void ac_integrity_precheck_manifest_size(
+    AcContext *context,
+    const AcTarget *target,
+    AcIntegrityBaseline *baseline,
+    uint64_t scan_id,
+    AcScanStats *stats)
+{
+    const AcManifest *manifest = context->policy.manifest;
+    AcFileIdentity identity;
+    char constraint[AC_MANIFEST_CONSTRAINT_JSON_SIZE];
+    char extra[AC_MANIFEST_CONSTRAINT_JSON_SIZE + 256];
+
+    if (manifest == NULL || !manifest->trusted || baseline->manifest_reported ||
+        !ac_query_file_identity(baseline->path, &identity) ||
+        ac_manifest_match_size(
+            manifest,
+            AC_MANIFEST_MODULE,
+            baseline->path,
+            identity.size) != AC_MANIFEST_SIZE_MISMATCH) {
+        return;
+    }
+    ac_manifest_constraint_json(
+        ac_manifest_lookup(manifest, AC_MANIFEST_MODULE, baseline->path),
+        AC_MANIFEST_SIZE_MISMATCH,
+        constraint,
+        sizeof(constraint));
+    (void)snprintf(
+        extra,
+        sizeof(extra),
+        "\"file_sha256\":null,\"file_size\":%" PRIu64 ",%s"
+        "\"manifest_sha256\":\"%s\",\"reason\":\"manifest_size_mismatch\",",
+        identity.size,
+        constraint,
+        manifest->file_sha256);
+    ac_integrity_report_module_event(
+        context,
+        target->pid,
+        ac_manifest_violation_severity(AC_MANIFEST_SIZE_MISMATCH),
+        "module_manifest_violation",
+        baseline,
+        scan_id,
+        extra,
+        stats);
+    baseline->manifest_reported = true;
 }
 
 static bool ac_integrity_baseline_is_loaded(
@@ -1334,6 +1395,12 @@ void ac_verify_module_integrity(
         }
 
         if (!baseline->ready) {
+            ac_integrity_precheck_manifest_size(
+                context,
+                target,
+                baseline,
+                scan_id,
+                stats);
             if (!ac_integrity_build_baseline(context, baseline, module)) {
                 char extra[256];
 
