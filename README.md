@@ -85,7 +85,7 @@ also registered as a CTest case (label `demo`), so `ctest -L demo` runs it.
 **Start here:** [From zero to verified telemetry in your game in ~15
 minutes](docs/indie-quickstart.md) walks an Unreal, Unity or Godot project
 from the signed release package to a session your backend reports as
-`verified`, and ends with a production checklist. Releases after v0.5.0
+`verified`, and ends with a production checklist. Releases from v0.6.0
 attach ready-to-drop-in packages with the x64 collector inside:
 `anticheat-unreal-plugin.zip`, `anticheat-unity-package.tgz` (and `.zip`) and
 `anticheat-godot-addon.zip`.
@@ -656,7 +656,7 @@ with it; a conflicting invocation exits with code `2`.
 The output is a stable, line-oriented contract:
 
 ```text
-collector_version=0.5.0
+collector_version=0.6.0
 event_schema_version=5
 driver_protocol_version=4
 ```

@@ -41,8 +41,8 @@ and 7 are the same for every engine.
   --version`), and [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
   to check the download.
 - A release that includes the engine packages (`anticheat-unreal-plugin.zip`,
-  `anticheat-unity-package.tgz`, `anticheat-godot-addon.zip`). Releases after
-  v0.5.0 attach them; `vX.Y.Z` below stands for that release tag.
+  `anticheat-unity-package.tgz`, `anticheat-godot-addon.zip`). Releases from
+  v0.6.0 attach them; `vX.Y.Z` below stands for that release tag.
 - This repository at the same tag, for the reference receiver and the example
   backend:
 

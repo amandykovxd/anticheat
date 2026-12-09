@@ -25,7 +25,7 @@ whose `Status` is `Unsupported` (`#if UNITY_STANDALONE_WIN && !UNITY_EDITOR`).
 Unity 2021.3 or later.
 
 **From a release (recommended).** Download `anticheat-unity-package.tgz` (and
-its `.sigstore.json`) from a release after v0.5.0, check it with cosign, and
+its `.sigstore.json`) from v0.6.0 or later, check it with cosign, and
 add it with *Window > Package Manager > + > Add package from tarball…* (see
 the [indie quickstart](../../docs/indie-quickstart.md)). The tarball uses the
 `npm pack` layout:
@@ -55,7 +55,7 @@ the copy happens only in builds. 32-bit Windows players get a warning and no
 collector.
 
 **By git URL.** In *Add package from git URL*, pin a release tag that
-contains `integrations/unity` (releases after v0.5.0):
+contains `integrations/unity` (v0.6.0 and later):
 
 ```text
 https://github.com/amandykovxd/anticheat.git?path=/integrations/unity#vX.Y.Z

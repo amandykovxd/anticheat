@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(anticheat_telemetry VERSION 0.5.0 LANGUAGES C)
+project(anticheat_telemetry VERSION 0.6.0 LANGUAGES C)
 
 function(ac_enable_warnings target)
     if(MSVC)
