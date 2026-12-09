@@ -619,11 +619,23 @@ class ReceiverStore:
                     """,
                     (requested_session_id,),
                 ).fetchone()
+                # consumed_session_id is only set once attestation is anchored,
+                # so a second registration that claims the same reservation
+                # before then must be caught here rather than by the
+                # sessions primary key (which would surface as a 503).
+                already_claimed = (
+                    connection.execute(
+                        "SELECT 1 FROM sessions WHERE session_id = ?",
+                        (requested_session_id,),
+                    ).fetchone()
+                    is not None
+                )
                 if (
                     reservation is None
                     or reservation["collector_id"] != collector_id
                     or reservation["expires_at_ms"] < now
                     or reservation["consumed_session_id"] is not None
+                    or already_claimed
                 ):
                     raise ReceiverError(
                         HTTPStatus.CONFLICT,
