@@ -1128,12 +1128,17 @@ int wmain(int argc, wchar_t **argv)
                        kernel_client,
                        target.pid)) {
             const DWORD error = GetLastError();
+            const bool target_exited =
+                WaitForSingleObject(target.process, 0) == WAIT_OBJECT_0;
             char kernel_error[128];
             (void)snprintf(
                 kernel_error,
                 sizeof(kernel_error),
-                "{\"win32_error\":%lu,\"reason\":\"session_registration_rejected\"}",
-                (unsigned long)error);
+                "{\"win32_error\":%lu,\"reason\":\"%s\"}",
+                (unsigned long)error,
+                ac_kernel_registration_failure_reason(
+                    error,
+                    target_exited));
             ac_log_event(
                 &logger,
                 AC_SEVERITY_HIGH,

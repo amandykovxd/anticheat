@@ -429,6 +429,8 @@ if(BUILD_TESTING)
         driver_protocol_session
         kernel_sequence_gap
         kernel_drop_counter
+        kernel_session_abandoned
+        kernel_registration_reason
         kernel_user_correlation
         kernel_thread_correlation
         attestation_current_image

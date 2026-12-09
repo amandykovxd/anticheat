@@ -66,6 +66,23 @@ that made the change.
   that could not be reopened is retried on the next record, and each record
   lost meanwhile counts in `log_write_failures`
   ([#68](https://github.com/amandykovxd/anticheat/pull/68)).
+- **A crashed or terminated collector no longer locks the kernel driver.**
+  The driver binds a session to the handle that registered it and releases it
+  when that handle is closed (`IRP_MJ_CLEANUP`). Before, the session stayed
+  registered and every new collector got `STATUS_ACCESS_DENIED` until the
+  driver was unloaded. The next session's `TARGET_CHANGED` event carries the
+  new `PREVIOUS_SESSION_ABANDONED` flag, which the collector reports as
+  `kernel_previous_session_abandoned` (high). Another handle can no longer
+  change or clear a session it did not register
+  ([#71](https://github.com/amandykovxd/anticheat/pull/71)).
+- The driver rejects a target that has already exited with
+  `STATUS_PROCESS_IS_TERMINATING`, keeps a reference to the target's
+  `EPROCESS` while it is registered, and matches the target by that object
+  instead of its PID. A target that exits during registration now always
+  produces an exit event, and a reused PID can no longer inherit the
+  registration. `kernel_target_registration_failed` reports `target_exited`,
+  `session_conflict` or `target_not_found` as its `reason`
+  ([#71](https://github.com/amandykovxd/anticheat/pull/71)).
 - The shipper follows rotated generations in order and checks the identity of
   the file it actually opened, so a rotation between two reads no longer skips
   or repeats a segment ([#56](https://github.com/amandykovxd/anticheat/pull/56)).
