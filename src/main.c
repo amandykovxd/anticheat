@@ -1463,6 +1463,7 @@ cleanup:
         "\"collector_attestation_complete\":%s,"
         "\"kernel_telemetry_complete\":%s,"
         "\"log_write_failures\":%" PRIu64 ",\"log_truncated_lines\":%" PRIu64 ","
+        "\"log_rotation_failures\":%" PRIu64 ","
         "\"exit_code\":%d}",
         scan_id,
         kernel_events,
@@ -1479,6 +1480,7 @@ cleanup:
             : "false",
         logger.write_failures,
         logger.truncated_lines,
+        logger.rotation_failures,
         exit_code);
     ac_log_event(&logger, AC_SEVERITY_INFO, "agent_stopped", target.pid, details);
 
