@@ -81,7 +81,7 @@ sequenceDiagram
 
 1. Download the signed engine package for your engine
    (`anticheat-unreal-plugin.zip`, `anticheat-unity-package.tgz` or
-   `anticheat-godot-addon.zip`, releases after v0.5.0): each carries the x64
+   `anticheat-godot-addon.zip`, v0.6.0 and later): each carries the x64
    `anticheat.exe` where the example looks for it and stages it with your
    build. The [indie quickstart](../docs/indie-quickstart.md) walks through
    it end to end.

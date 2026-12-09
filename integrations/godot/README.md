@@ -23,7 +23,7 @@ status is `UNSUPPORTED`.
 ## Install
 
 **From a release (recommended).** Download `anticheat-godot-addon.zip` (and
-its `.sigstore.json`) from a release after v0.5.0, check it with cosign, and
+its `.sigstore.json`) from v0.6.0 or later, check it with cosign, and
 extract it into your project folder (see the
 [indie quickstart](../../docs/indie-quickstart.md)). Then enable *Anticheat
 Telemetry (example)* in *Project > Project Settings > Plugins*. The zip holds:

@@ -284,7 +284,7 @@ is pushed. It builds every package from the tag with the same jobs as
   `tools/package_engine_integrations.py` from the integration examples and
   the x64 collector of the same build (`anticheat-unreal-plugin.zip`,
   `anticheat-godot-addon.zip`, `anticheat-unity-package.zip`,
-  `anticheat-unity-package.tgz`), from the first release after v0.5.0.
+  `anticheat-unity-package.tgz`), from v0.6.0 on.
   They and `anticheat-x64.zip` / `anticheat-Win32.zip` include
   `attestation-digest.txt`, the collector's `--version` and
   `--print-attestation-digest` output written by CI from the packaged exe,

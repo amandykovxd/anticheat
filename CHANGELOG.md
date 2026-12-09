@@ -7,6 +7,8 @@ that made the change.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-09
+
 ### Changed
 
 - **The Linux and macOS collectors rotate their log at 32 MiB by default**,
@@ -17,9 +19,18 @@ that made the change.
   ([#57](https://github.com/amandykovxd/anticheat/pull/57)).
 - All GitHub Actions are pinned to commit SHAs, and every job has a timeout
   ([#54](https://github.com/amandykovxd/anticheat/pull/54)).
+- Pushes to `main` are no longer cancelled by a later push, so the
+  build-and-test badge reflects the last finished run, and the README badges
+  track `main` only ([#59](https://github.com/amandykovxd/anticheat/pull/59)).
+- CONTRIBUTING.md states the test policy and SECURITY.md the disclosure
+  timeline: acknowledgement within 7 days, a fix and advisory within 60
+  ([#61](https://github.com/amandykovxd/anticheat/pull/61)).
 
 ### Added
 
+- A write-up of the three receiver vulnerabilities fixed in v0.5.0, on the
+  project site
+  ([#70](https://github.com/amandykovxd/anticheat/pull/70)).
 - **Drop-in engine packages and an indie quickstart.** Releases now also
   attach `anticheat-unreal-plugin.zip`, `anticheat-godot-addon.zip`,
   `anticheat-unity-package.zip` and `anticheat-unity-package.tgz` (UPM
@@ -218,6 +229,7 @@ collectors for Windows, macOS and Linux, and the delivery, supervision and
 verification tooling around them. See the
 [release notes](https://github.com/amandykovxd/anticheat/releases/tag/v0.4.0).
 
-[Unreleased]: https://github.com/amandykovxd/anticheat/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/amandykovxd/anticheat/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/amandykovxd/anticheat/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/amandykovxd/anticheat/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/amandykovxd/anticheat/releases/tag/v0.4.0
