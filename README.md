@@ -189,8 +189,8 @@ are additionally tested with AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ### Automated test inventory
 
-Windows builds register 80 independent CTest cases: 36 portable algorithms,
-37 Windows collector/core behaviors, 3 CLI contracts, and the transport,
+Windows builds register 81 independent CTest cases: 36 portable algorithms,
+38 Windows collector/core behaviors, 3 CLI contracts, and the transport,
 manifest-signing, log-verifier, and watchdog suites.
 macOS builds register 47 cases: 36 portable cases, 3 CLI contracts, one live
 self-scan, one suspicious-region integration test, one log-rotation
@@ -260,6 +260,11 @@ python3 tools/verify_log.py events.jsonl.2 events.jsonl.1 events.jsonl
 A record whose details do not fit is written as a placeholder with
 `"details":{"dropped":true,"reason":"details_too_large"}` so the sequence has
 no gap. `agent_stopped` reports `log_write_failures` and `log_truncated_lines`.
+When the active file cannot be moved aside, for example because a reader holds
+it open on Windows without delete sharing, every collector keeps appending to
+it instead of truncating it and retries after another `max_bytes`; the Windows
+collector also records `log_rotation_failed` and reports
+`log_rotation_failures` in `agent_stopped`.
 
 For an LLDB build with debug symbols:
 

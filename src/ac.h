@@ -60,6 +60,7 @@ typedef struct AcLogger {
     unsigned int generations;
     uint64_t truncated_lines;
     uint64_t write_failures;
+    uint64_t rotation_failures;
     uint8_t chain[AC_SHA256_DIGEST_SIZE];
 } AcLogger;
 
