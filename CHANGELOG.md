@@ -56,6 +56,11 @@ that made the change.
 
 ### Fixed
 
+- The reference receiver answers 409 `session_reservation_invalid` when a
+  second registration claims an attestation-reserved session ID before the
+  first one is attested. Before, the duplicate hit the database's primary key
+  and returned 503 `storage_unavailable`, so a shipper retried it forever
+  ([#73](https://github.com/amandykovxd/anticheat/pull/73)).
 - **The Windows collector no longer truncates the active log when rotation
   cannot rename it.** A reader that opened the log without
   `FILE_SHARE_DELETE`, such as `tools/telemetry_shipper.py`, made the rename

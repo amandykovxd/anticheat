@@ -288,11 +288,11 @@ class BackendAgainstReceiverTests(unittest.TestCase):
         self.assertEqual(backend.verdict(session_id), "awaiting_attestation")
         self.assertEqual(backend.session_decisions(session_id), [])
 
-        # The reservation is single-use: a second client cannot claim it.
-        # (Before attestation is anchored the receiver currently refuses this
-        # with 503 storage_unavailable rather than a 409; either way it fails.)
+        # The reservation is single-use: a second client cannot claim it,
+        # even before attestation is anchored.
         status, response = self.register_like_the_shipper(session_id)
-        self.assertGreaterEqual(status, 400, response)
+        self.assertEqual(status, 409, response)
+        self.assertEqual(response["error"]["code"], "session_reservation_invalid")
 
     def test_credentials_are_not_interchangeable(self) -> None:
         ticket = self.backend().issue_launch_ticket(LiveReceiver.COLLECTOR_ID)

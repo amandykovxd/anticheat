@@ -216,7 +216,7 @@ contracts, one suspicious-mapping test, one process-audit test, the end-to-end
 demo, and the transport, manifest-signing, log-verifier, watchdog, and
 engine-integration suites.
 The transport CTest entry contains
-81 protocol, attestation, manifest-ledger, correlation, persistence,
+82 protocol, attestation, manifest-ledger, correlation, persistence,
 file-identity, tamper, authentication, rotation, and backpressure
 tests. The watchdog entry contains 14 process identity, restart, terminal-state,
 and failure-recovery tests. The log-verifier entry contains 7 malformed-record

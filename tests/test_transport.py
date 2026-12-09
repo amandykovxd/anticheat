@@ -442,6 +442,21 @@ class CollectorAttestationTests(unittest.TestCase):
         self.assertEqual(len(challenge["nonce"]), 64)
         self.assertEqual(len(challenge["session_id"]), 32)
 
+    def test_reservation_cannot_be_claimed_twice_before_attestation(self) -> None:
+        challenge, session_id, _ = self._challenge_and_session()
+        with self.assertRaises(ReceiverError) as captured:
+            self.store.create_session(
+                session_request(
+                    "4" * 64,
+                    client_session_id="b" * 32,
+                    schema_version=5,
+                    requested_session_id=challenge["session_id"],
+                )
+            )
+        self.assertEqual(captured.exception.status, HTTPStatus.CONFLICT)
+        self.assertEqual(captured.exception.code, "session_reservation_invalid")
+        self.assertEqual(self.store.session_status(session_id)["state"], "awaiting_attestation")
+
     def test_unregistered_collector_cannot_request_challenge(self) -> None:
         with self.assertRaises(ReceiverError) as captured:
             self.store.create_attestation_challenge({"collector_id": "unknown"})
