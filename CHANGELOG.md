@@ -52,7 +52,7 @@ that made the change.
   rename-and-recreate rotation, restarts at offset 0 after a copytruncate,
   identifies files by `(st_dev, st_ino)`, and parses a record only once its
   newline has arrived. Each rotation emits `linux_kernel_audit_rotated`
-  ([#PRNUM](https://github.com/amandykovxd/anticheat/pull/PRNUM)).
+  ([#69](https://github.com/amandykovxd/anticheat/pull/69)).
 - The shipper follows rotated generations in order and checks the identity of
   the file it actually opened, so a rotation between two reads no longer skips
   or repeats a segment ([#56](https://github.com/amandykovxd/anticheat/pull/56)).
