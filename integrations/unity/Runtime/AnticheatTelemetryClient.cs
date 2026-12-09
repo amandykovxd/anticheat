@@ -29,9 +29,13 @@ namespace AnticheatTelemetry
     [DisallowMultipleComponent]
     public sealed class AnticheatTelemetryClient : MonoBehaviour
     {
-        [Header("Collector (paths relative to the player folder)")]
-        [Tooltip("Ship the signed release anticheat.exe with your build, e.g. <Game>/Anticheat/anticheat.exe.")]
-        public string collectorPath = "Anticheat/anticheat.exe";
+        // Relative paths below resolve against Application.streamingAssetsPath
+        // (<Game>_Data/StreamingAssets in a Windows player). The release
+        // package's build step (Editor/CopyCollectorIntoPlayer.cs) copies the
+        // bundled collector to StreamingAssets/AnticheatTelemetry/.
+        [Header("Collector (relative paths: StreamingAssets)")]
+        [Tooltip("Default: the collector the package copies into the build. Set an absolute path to override.")]
+        public string collectorPath = "AnticheatTelemetry/anticheat.exe";
         public KernelMode kernelMode = KernelMode.Off;
         [Range(1000, 3600000)]
         public int intervalMs = 5000;
@@ -39,10 +43,10 @@ namespace AnticheatTelemetry
         [Header("Optional shipper (delivers the log to your receiver)")]
         [Tooltip("Off: deliver from your launcher or the watchdog service instead (recommended).")]
         public bool startShipper = false;
-        [Tooltip("Executable then leading arguments, e.g. { \"python.exe\", \"Anticheat/tools/telemetry_shipper.py\" }. Runs in the player folder.")]
-        public string[] shipperCommand = { "python.exe", "Anticheat/tools/telemetry_shipper.py" };
+        [Tooltip("Executable then leading arguments. A relative .py path resolves against StreamingAssets. Runs in the player folder.")]
+        public string[] shipperCommand = { "python.exe", "AnticheatTelemetry/tools/telemetry_shipper.py" };
         public string receiverUrl = "https://telemetry.example.com:8443";
-        [Tooltip("Optional PEM CA bundle for the receiver, relative to the player folder.")]
+        [Tooltip("Optional PEM CA bundle for the receiver, relative to StreamingAssets.")]
         public string receiverCaFile = "";
 
         /// <summary>Raised on the main thread whenever Status changes.</summary>
@@ -168,21 +172,36 @@ namespace AnticheatTelemetry
                 arguments.Add("--require-kernel");
             }
 
-            collector = Launch(Resolve(collectorPath), arguments);
+            string collectorFile = Resolve(collectorPath);
+            if (!File.Exists(collectorFile))
+            {
+                Debug.LogError("[Anticheat] collector not found at " + collectorFile +
+                    ": install the release package (anticheat-unity-package.tgz) or set collectorPath");
+                SetStatus(TelemetryStatus.Failed);
+                return false;
+            }
+            collector = Launch(collectorFile, arguments);
             if (collector == null)
             {
                 SetStatus(TelemetryStatus.Failed);
                 return false;
             }
             SetStatus(TelemetryStatus.Running);
+            Debug.Log("[Anticheat] collector started for session " + SessionId + ", log " + LogPath);
 
             if (startShipper && shipperCommand != null && shipperCommand.Length > 0)
             {
                 // The shipper reads the endpoint token from AC_RECEIVER_TOKEN,
                 // which this process inherits from its launcher. Never compile
                 // the token into the build.
-                var shipperArguments = new List<string>(shipperCommand);
-                shipperArguments.RemoveAt(0);
+                var shipperArguments = new List<string>();
+                for (int index = 1; index < shipperCommand.Length; index++)
+                {
+                    string argument = shipperCommand[index];
+                    shipperArguments.Add(argument.EndsWith(".py", StringComparison.OrdinalIgnoreCase)
+                        ? Resolve(argument)
+                        : argument);
+                }
                 shipperArguments.AddRange(new[]
                 {
                     "--log", LogPath,
@@ -311,7 +330,9 @@ namespace AnticheatTelemetry
 
         private static string Resolve(string path)
         {
-            return Path.IsPathRooted(path) ? path : Path.Combine(PlayerFolder, path);
+            // Application.streamingAssetsPath is a plain folder in a Windows
+            // player (<Game>_Data/StreamingAssets), so an exe there can run.
+            return Path.IsPathRooted(path) ? path : Path.Combine(Application.streamingAssetsPath, path);
         }
 
         private static System.Diagnostics.Process Launch(string fileName, List<string> arguments)

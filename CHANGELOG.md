@@ -20,6 +20,25 @@ that made the change.
 
 ### Added
 
+- **Drop-in engine packages and an indie quickstart.** Releases now also
+  attach `anticheat-unreal-plugin.zip`, `anticheat-godot-addon.zip`,
+  `anticheat-unity-package.zip` and `anticheat-unity-package.tgz` (UPM
+  tarball), built by `tools/package_engine_integrations.py` from the examples
+  and the x64 collector of the same tag, and covered by `SHA256SUMS`, the
+  SLSA provenance and a Sigstore bundle each. Each carries the collector, its
+  `attestation-digest.txt` and the shipper where the example code looks by
+  default: Unreal finds it through `IPluginManager` and stages it with
+  `RuntimeDependencies`; Godot resolves it next to the exported executable
+  and an export plugin copies it there; Unity copies it into the player's
+  `StreamingAssets` after a Windows x64 build. Windows builds write
+  `attestation-digest.txt` into `anticheat-x64.zip` and `anticheat-Win32.zip`,
+  and every Windows x64 CI build runs the packager as a smoke check.
+  [`docs/indie-quickstart.md`](docs/indie-quickstart.md) goes from the signed
+  download to a `verified` session on one PC, with a production checklist;
+  `tests/test_integrations.py` checks its flags, routes and asset names, the
+  package layouts, and the Unity package's git-URL validity. The engine code
+  is still not compiled in CI
+  ([#74](https://github.com/amandykovxd/anticheat/pull/74)).
 - **Game engine integration examples** in `integrations/`: a one-page
   integration model with a sequence diagram, a reference game backend that
   reserves a session with the receiver (`POST /v1/attestations/challenges`,

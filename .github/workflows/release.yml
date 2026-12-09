@@ -66,13 +66,19 @@ jobs:
 
   package:
     name: package release assets
-    needs: build
+    needs: [resolve, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       hashes: ${{ steps.hash.outputs.hashes }}
 
     steps:
+      # The engine packages are built from the examples in integrations/ at
+      # the tag, plus the x64 collector built from that same tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Download build artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -96,14 +102,27 @@ jobs:
             (cd "artifacts/$name" && zip -X -q -r "$dist/$name.zip" .)
           done
 
+      # anticheat-unreal-plugin.zip, anticheat-godot-addon.zip,
+      # anticheat-unity-package.zip and anticheat-unity-package.tgz: each
+      # engine example with the x64 collector where its code looks for it.
+      - name: Build the engine integration packages
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 tools/package_engine_integrations.py \
+            --collector-dir artifacts/anticheat-x64 \
+            --version "$TAG" \
+            --output dist
+
       - name: Write SHA256SUMS and provenance subjects
         id: hash
         working-directory: dist
         run: |
           set -euo pipefail
-          sha256sum -- *.zip > SHA256SUMS
+          sha256sum -- *.zip *.tgz > SHA256SUMS
           cat SHA256SUMS
-          echo "hashes=$(sha256sum -- *.zip SHA256SUMS | base64 -w0)" >> "$GITHUB_OUTPUT"
+          echo "hashes=$(sha256sum -- *.zip *.tgz SHA256SUMS | base64 -w0)" >> "$GITHUB_OUTPUT"
 
       - name: Upload release assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -151,7 +170,7 @@ jobs:
           set -euo pipefail
           identity="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}"
           mkdir ../signatures
-          for asset in *.zip SHA256SUMS; do
+          for asset in *.zip *.tgz SHA256SUMS; do
             cosign sign-blob --yes --bundle "../signatures/$asset.sigstore.json" "$asset"
             cosign verify-blob \
               --bundle "../signatures/$asset.sigstore.json" \
@@ -203,7 +222,7 @@ jobs:
         run: |
           set -euo pipefail
           ls -l
-          files=(*.zip SHA256SUMS *.sigstore.json multiple.intoto.jsonl)
+          files=(*.zip *.tgz SHA256SUMS *.sigstore.json multiple.intoto.jsonl)
           if gh release view "$TAG" > /dev/null 2>&1; then
             # Never replace the bytes of a release people may already have
             # downloaded. Published releases are signed in place with

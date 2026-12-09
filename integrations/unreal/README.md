@@ -23,14 +23,39 @@ status is `Unsupported` (`PLATFORM_WINDOWS && !WITH_EDITOR`).
 
 ## Install
 
-Copy `AnticheatTelemetry/` into your project's `Plugins/` folder and enable it.
-Ship the signed release `anticheat.exe` with the game, by default at
-`<ProjectDir>/Anticheat/anticheat.exe`, for example from your game module's
-`Build.cs`:
+**From a release (recommended).** Download `anticheat-unreal-plugin.zip`
+(and its `.sigstore.json`) from a release after v0.5.0, check it with cosign,
+and extract it into your project's `Plugins/` folder. The
+[indie quickstart](../../docs/indie-quickstart.md) has the commands. The zip
+contains this plugin plus, from the same tagged build:
 
-```csharp
-RuntimeDependencies.Add("$(ProjectDir)/Anticheat/anticheat.exe", StagedFileType.NonUFS);
+```text
+AnticheatTelemetry/
+  AnticheatTelemetry.uplugin
+  Source/AnticheatTelemetry/...                       the plugin (compiled with your project)
+  Source/ThirdParty/AnticheatTelemetry/Win64/
+    anticheat.exe                                     x64 collector
+    attestation-digest.txt                            its identity for --trusted-collector
+    tools/telemetry_shipper.py, tools/transport_common.py
 ```
+
+The plugin ships as source, so the project must be a C++ project.
+`AnticheatTelemetry.Build.cs` adds the bundled exe and shipper scripts as
+`RuntimeDependencies` (`StagedFileType.NonUFS`), so packaging a Win64 game
+stages them as loose files, and the subsystem finds them at run time through
+`IPluginManager::Get().FindPlugin("AnticheatTelemetry")->GetBaseDir()`
+(`UAnticheatTelemetrySubsystem::GetBundledDirectory()`). They live under
+`Source/` rather than `Binaries/` so that deleting `Binaries/` or the usual
+Unreal `.gitignore` rule for `Plugins/*/Binaries/*` does not drop them.
+
+**From this repository.** Copy `AnticheatTelemetry/` into `Plugins/` and put
+the signed release `anticheat.exe` (and, if you use it, the shipper) at
+`Source/ThirdParty/AnticheatTelemetry/Win64/` yourself. Without it, the build
+prints a warning and `StartSession` fails with "collector not found".
+
+**Override.** Set `FAnticheatTelemetryConfig::CollectorPath` (and
+`ShipperScript`) to use files elsewhere; relative paths resolve against
+`FPaths::ProjectDir()`, and staging them is then up to you.
 
 ## Use
 
@@ -66,6 +91,10 @@ after the receiver's `--attestation-ttl-ms` (five minutes by default).
 ## Not verified
 
 This plugin was written against the UE 5 API (`FTSTicker` needs UE 5.0 or
-later) but has not been compiled with Unreal Build Tool by the maintainers.
-`tests/test_integrations.py` checks that every collector and shipper flag used
-here exists in the real CLI.
+later) but has not been compiled with Unreal Build Tool by the maintainers,
+and the staging of the bundled exe by `RuntimeDependencies` has not been
+checked in a packaged game. `tests/test_integrations.py` checks that every
+collector and shipper flag used here exists in the real CLI, and that the
+plugin code and `Build.cs` look for the collector where
+`tools/package_engine_integrations.py` puts it; CI builds the plugin zip from
+every Windows x64 build.

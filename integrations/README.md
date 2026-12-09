@@ -79,10 +79,15 @@ sequenceDiagram
 
 ### Before you start
 
-1. Build or download a signed release `anticheat.exe` and ship it with your
-   game.
-2. On a clean build host, run `anticheat.exe --print-attestation-digest` and
-   register the release with the receiver:
+1. Download the signed engine package for your engine
+   (`anticheat-unreal-plugin.zip`, `anticheat-unity-package.tgz` or
+   `anticheat-godot-addon.zip`, releases after v0.5.0): each carries the x64
+   `anticheat.exe` where the example looks for it and stages it with your
+   build. The [indie quickstart](../docs/indie-quickstart.md) walks through
+   it end to end.
+2. Register the release with the receiver, using the identity in the
+   package's `attestation-digest.txt` (or run
+   `anticheat.exe --print-attestation-digest` on a clean Windows host):
    `--trusted-collector <collector-id>:<file-sha256>:<mapped-sha256>:<version>:<build-sha256>`.
    The receiver issues challenges only to registered collector IDs.
 3. Give the receiver an endpoint token and an operator token (different, 32+

@@ -82,6 +82,14 @@ also registered as a CTest case (label `demo`), so `ctest -L demo` runs it.
 
 ## Integrate with your game
 
+**Start here:** [From zero to verified telemetry in your game in ~15
+minutes](docs/indie-quickstart.md) walks an Unreal, Unity or Godot project
+from the signed release package to a session your backend reports as
+`verified`, and ends with a production checklist. Releases after v0.5.0
+attach ready-to-drop-in packages with the x64 collector inside:
+`anticheat-unreal-plugin.zip`, `anticheat-unity-package.tgz` (and `.zip`) and
+`anticheat-godot-addon.zip`.
+
 [`integrations/`](integrations/) explains the integration model in one page
 (launcher or in-game sidecar, what runs where, and why every decision is made
 on your servers) and has small, MIT-licensed examples, not a production SDK:
@@ -221,9 +229,11 @@ file-identity, tamper, authentication, rotation, and backpressure
 tests. The watchdog entry contains 14 process identity, restart, terminal-state,
 and failure-recovery tests. The log-verifier entry contains 7 malformed-record
 and chain-digest tests for `tools/verify_log.py`. The engine-integration entry
-checks the flags and routes used in `integrations/` against `src/main.c`, the
-tools and the receiver, and runs the example game backend against a live
-receiver.
+checks the flags and routes used in `integrations/` and
+`docs/indie-quickstart.md` against `src/main.c`, the tools and the receiver,
+runs the example game backend against a live receiver, and builds the
+Unreal, Godot and Unity packages from a stand-in collector to check that each
+puts the collector where its engine code looks for it.
 
 List the registered cases without executing them:
 

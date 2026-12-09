@@ -189,9 +189,15 @@ class TelemetryBackend:
 
 
 def make_handoff_server(
-    backend: TelemetryBackend, collector_id: str, address: Tuple[str, int]
+    backend: TelemetryBackend,
+    collector_id: str,
+    address: Tuple[str, int],
+    announce: bool = False,
 ) -> ThreadingHTTPServer:
     """A toy HTTP endpoint that hands launch tickets to game clients.
+
+    With announce, each issued session ID is printed, so that during
+    development you can ask for its verdict.
 
     POST /anticheat/ticket {"player_id": "..."} -> launch ticket JSON.
     A real backend authenticates the player first (your session cookie or
@@ -231,6 +237,11 @@ def make_handoff_server(
                 return
             with lock:
                 issued[ticket["session_id"]] = player_id
+            if announce:
+                print(
+                    f"issued session {ticket['session_id']} to player {player_id!r}",
+                    flush=True,
+                )
             self._reply(HTTPStatus.OK, ticket)
 
     server = ThreadingHTTPServer(address, Handler)
@@ -284,7 +295,10 @@ def main(argv: Optional[list] = None) -> int:
             result = {"verdict": backend.verdict(arguments.session_id)}
         else:
             server = make_handoff_server(
-                backend, arguments.collector_id, (arguments.listen, arguments.port)
+                backend,
+                arguments.collector_id,
+                (arguments.listen, arguments.port),
+                announce=True,
             )
             print(
                 f"ticket endpoint on http://{arguments.listen}:{server.server_port}"

@@ -199,7 +199,22 @@ jobs:
           $collector = Join-Path '${{ matrix.install_dir }}' 'bin\anticheat.exe'
           $watchdog = Join-Path '${{ matrix.install_dir }}' 'bin\anticheat_watchdog_service.exe'
           $watchdogScript = Join-Path '${{ matrix.install_dir }}' 'tools\session_watchdog.py'
-          $lines = @($collector, $watchdog, $watchdogScript) | ForEach-Object {
+
+          # The attestation identity a receiver registers with
+          # --trusted-collector, so integrators need no Windows host to read it.
+          $version = @(& $collector --version)
+          if ($LASTEXITCODE -ne 0) {
+            throw "anticheat.exe --version exited with $LASTEXITCODE"
+          }
+          $digest = @(& $collector --print-attestation-digest)
+          if ($LASTEXITCODE -ne 0) {
+            throw "anticheat.exe --print-attestation-digest exited with $LASTEXITCODE"
+          }
+          $identity = Join-Path (Resolve-Path '${{ matrix.install_dir }}').Path 'attestation-digest.txt'
+          [IO.File]::WriteAllText($identity, (($version + $digest) -join "`n") + "`n")
+          Get-Content $identity
+
+          $lines = @($collector, $watchdog, $watchdogScript, $identity) | ForEach-Object {
             $digest = (Get-FileHash -Algorithm SHA256 $_).Hash.ToLowerInvariant()
             $relative = [IO.Path]::GetRelativePath(
               (Resolve-Path '${{ matrix.install_dir }}').Path,
@@ -210,6 +225,18 @@ jobs:
           $lines |
             Set-Content -Encoding ascii '${{ matrix.install_dir }}\SHA256SUMS'
           Copy-Item smoke.jsonl '${{ matrix.install_dir }}\smoke.jsonl'
+
+      # The release workflow builds the Unreal, Godot and Unity packages from
+      # this artifact with the same script. Build them here too, so that a
+      # change to the examples or to the staged layout cannot break the next
+      # release unnoticed. The script fails if an expected file is missing.
+      - name: Smoke-check engine integration packages
+        if: matrix.arch == 'x64'
+        run: >-
+          python tools/package_engine_integrations.py
+          --collector-dir ${{ matrix.install_dir }}
+          --version 0.0.0-ci
+          --output out/engine-packages
 
       - name: Upload collector package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

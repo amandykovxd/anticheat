@@ -22,10 +22,40 @@ status is `UNSUPPORTED`.
 
 ## Install
 
-Copy `addons/anticheat_telemetry` into your project, then enable *Anticheat
-Telemetry (example)* in *Project > Project Settings > Plugins*. Ship the signed
-release `anticheat.exe` next to your exported game, by default in
-`Anticheat/anticheat.exe` beside the game executable.
+**From a release (recommended).** Download `anticheat-godot-addon.zip` (and
+its `.sigstore.json`) from a release after v0.5.0, check it with cosign, and
+extract it into your project folder (see the
+[indie quickstart](../../docs/indie-quickstart.md)). Then enable *Anticheat
+Telemetry (example)* in *Project > Project Settings > Plugins*. The zip holds:
+
+```text
+addons/anticheat_telemetry/
+  plugin.cfg, plugin.gd, anticheat_telemetry.gd, export_plugin.gd
+  bin/.gdignore                      keeps bin/ out of the resource system and the .pck
+  bin/windows/anticheat.exe          x64 collector
+  bin/windows/attestation-digest.txt its identity for --trusted-collector
+  bin/windows/tools/telemetry_shipper.py, tools/transport_common.py
+```
+
+The default `collector_path` is
+`res://addons/anticheat_telemetry/bin/windows/anticheat.exe`. `_resolve` maps
+it with `ProjectSettings.globalize_path` in the editor and to
+`<folder of the game executable>/addons/anticheat_telemetry/bin/windows/anticheat.exe`
+in an exported build, because nothing inside the `.pck` can be executed.
+
+**Shipping the exe with an export.** The plugin registers an
+`EditorExportPlugin` (`export_plugin.gd`) that, after a Windows x86_64 export,
+copies `bin/windows/` to that folder next to the exported executable. No export
+filter is needed, and adding `*.exe` to *Filters to export non-resource files*
+would be wrong: it puts the collector inside the `.pck`. If you export without
+the plugin enabled, copy `addons/anticheat_telemetry/bin/windows/` next to the
+executable yourself.
+
+**From this repository.** Copy `addons/anticheat_telemetry` and put the signed
+release `anticheat.exe` in `addons/anticheat_telemetry/bin/windows/` yourself.
+
+**Override.** Set `collector_path` to an absolute path, or a relative one
+(resolved against the executable's folder).
 
 ## Use
 
@@ -54,6 +84,9 @@ The exit code is reported where the engine exposes
 
 ## Not verified
 
-This script was written against the Godot 4 API but has not been run in Godot
-by the maintainers. `tests/test_integrations.py` checks that every collector
-and shipper flag used here exists in the real CLI.
+These scripts were written against the Godot 4 API but have not been run in
+Godot by the maintainers; in particular the export plugin's copy step has not
+been exercised in a real export. `tests/test_integrations.py` checks that
+every collector and shipper flag used here exists in the real CLI, and that
+the scripts look for the collector where `tools/package_engine_integrations.py`
+puts it; CI builds the addon zip from every Windows x64 build.
