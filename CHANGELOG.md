@@ -46,6 +46,16 @@ that made the change.
 
 ### Fixed
 
+- **The Windows collector no longer truncates the active log when rotation
+  cannot rename it.** A reader that opened the log without
+  `FILE_SHARE_DELETE`, such as `tools/telemetry_shipper.py`, made the rename
+  fail, and the reopen in `"wb"` mode erased up to `max_bytes` of records that
+  were not yet shipped. The collector now keeps appending, records a
+  `log_rotation_failed` event, counts it in `agent_stopped`
+  (`log_rotation_failures`) and tries again after another `max_bytes`. A log
+  that could not be reopened is retried on the next record, and each record
+  lost meanwhile counts in `log_write_failures`
+  ([#68](https://github.com/amandykovxd/anticheat/pull/68)).
 - The Linux audit sensor starts at the end of `--audit-log` instead of
   replaying its history, which could report old `process_vm_writev` records
   against a reused PID. It reads the old file to its end before following a

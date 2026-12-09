@@ -434,6 +434,191 @@ static void test_log_rotation(void)
     (void)_wremove(rotated);
 }
 
+typedef struct AcTestLogState {
+    uint8_t chain[AC_SHA256_DIGEST_SIZE];
+    bool seeded;
+    uint64_t next_sequence;
+    unsigned int lines;
+    unsigned int segment_markers;
+    unsigned int rotation_failed_events;
+} AcTestLogState;
+
+/*
+ * Verifies one log file against the running chain and sequence in state; the
+ * first record seen must carry the chain seed. Returns false on any break.
+ */
+static bool ac_test_verify_log_file(const wchar_t *path, AcTestLogState *state)
+{
+    const size_t line_capacity = 32768u;
+    FILE *file;
+    char *line;
+    bool ok = true;
+
+    file = _wfopen(path, L"rb");
+    if (file == NULL) {
+        return false;
+    }
+    line = (char *)malloc(line_capacity);
+    if (line == NULL) {
+        (void)fclose(file);
+        return false;
+    }
+
+    while (ok && fgets(line, (int)line_capacity, file) != NULL) {
+        AcSha256 hash;
+        uint8_t computed[AC_SHA256_DIGEST_SIZE];
+        char computed_hex[AC_SHA256_HEX_SIZE];
+        const char *marker;
+        const char *sequence_field;
+        size_t length = strlen(line);
+
+        while (length > 0 && (line[length - 1] == '\n' || line[length - 1] == '\r')) {
+            line[--length] = '\0';
+        }
+        if (length == 0) {
+            continue;
+        }
+
+        sequence_field = strstr(line, "\"seq\":");
+        marker = strstr(line, ",\"chain\":\"");
+        if (line[0] != '{' || line[length - 1] != '}' || sequence_field == NULL ||
+            marker == NULL ||
+            strtoull(sequence_field + 6u, NULL, 10) != state->next_sequence) {
+            ok = false;
+            break;
+        }
+        if (!state->seeded) {
+            const char *seed = strstr(line, "\"chain_seed\":\"");
+
+            if (seed == NULL ||
+                !ac_hex_to_bytes(seed + 14u, state->chain, sizeof(state->chain))) {
+                ok = false;
+                break;
+            }
+            state->seeded = true;
+        }
+
+        ac_sha256_init(&hash);
+        ac_sha256_update(&hash, state->chain, sizeof(state->chain));
+        ac_sha256_update(&hash, line, (size_t)(marker - line));
+        ac_sha256_final(&hash, computed);
+        ac_sha256_to_hex(computed, computed_hex);
+        if (strncmp(marker + 10u, computed_hex, AC_SHA256_DIGEST_SIZE * 2u) != 0) {
+            ok = false;
+            break;
+        }
+        memcpy(state->chain, computed, sizeof(state->chain));
+
+        if (strstr(line, "\"event\":\"log_segment_opened\"") != NULL) {
+            ++state->segment_markers;
+        }
+        if (strstr(line, "\"event\":\"log_rotation_failed\"") != NULL &&
+            strstr(line, "\"reason\":\"rename_failed\"") != NULL) {
+            ++state->rotation_failed_events;
+        }
+        ++state->lines;
+        ++state->next_sequence;
+    }
+
+    (void)fclose(file);
+    free(line);
+    return ok;
+}
+
+static void ac_test_remove_log_generations(const wchar_t *path, unsigned int generations)
+{
+    wchar_t rotated[MAX_PATH + 16];
+    unsigned int index;
+
+    (void)_wremove(path);
+    for (index = 1u; index <= generations; ++index) {
+        (void)swprintf(
+            rotated, sizeof(rotated) / sizeof(rotated[0]), L"%ls.%u", path, index);
+        (void)_wremove(rotated);
+    }
+}
+
+/*
+ * A reader that opened the active log without FILE_SHARE_DELETE, as Python's
+ * open() does, makes the rotation rename fail. The logger must keep appending
+ * to the active file, report the failure, and rotate once the reader is gone.
+ */
+static void test_log_rotation_rename_failure(void)
+{
+    AcLogger logger;
+    AcTestLogState state;
+    wchar_t path[MAX_PATH];
+    wchar_t rotated[MAX_PATH + 16];
+    HANDLE reader;
+    unsigned int index;
+
+    if (!ac_temp_log_path(path, sizeof(path) / sizeof(path[0]), L"ac-rotate-locked")) {
+        AC_CHECK(false);
+        return;
+    }
+    (void)swprintf(rotated, sizeof(rotated) / sizeof(rotated[0]), L"%ls.1", path);
+    ac_test_remove_log_generations(path, 2u);
+
+    AC_CHECK(ac_logger_open(&logger, path, false, 2048u, 2u));
+    reader = CreateFileW(
+        path,
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        NULL,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL);
+    AC_CHECK(reader != INVALID_HANDLE_VALUE);
+    if (reader == INVALID_HANDLE_VALUE) {
+        ac_logger_close(&logger);
+        ac_test_remove_log_generations(path, 2u);
+        return;
+    }
+
+    for (index = 0; index < 100u; ++index) {
+        ac_log_event(
+            &logger,
+            AC_SEVERITY_INFO,
+            "rotation_probe",
+            index,
+            "{\"filler\":\"xxxxxxxxxxxxxxxx\"}");
+    }
+    AC_CHECK(logger.rotation_failures >= 2u);
+    AC_CHECK(logger.write_failures == 0u);
+    AC_CHECK(logger.file != NULL);
+    AC_CHECK(_waccess(rotated, 0) != 0);
+
+    /* Every record, including the failure reports, is still in the file. */
+    memset(&state, 0, sizeof(state));
+    state.next_sequence = 1u;
+    AC_CHECK(ac_test_verify_log_file(path, &state));
+    AC_CHECK(state.next_sequence == logger.sequence + 1u);
+    AC_CHECK(state.lines == 101u + (unsigned int)logger.rotation_failures);
+    AC_CHECK(state.segment_markers == 1u);
+    AC_CHECK(state.rotation_failed_events == (unsigned int)logger.rotation_failures);
+
+    /* With the reader gone, the next threshold rotates. */
+    (void)CloseHandle(reader);
+    for (index = 0; index < 200u && _waccess(rotated, 0) != 0; ++index) {
+        ac_log_event(&logger, AC_SEVERITY_INFO, "rotation_probe", index, "{}");
+    }
+    AC_CHECK(_waccess(rotated, 0) == 0);
+    AC_CHECK(logger.write_failures == 0u);
+    ac_logger_close(&logger);
+
+    /* The rotated file holds the whole history and the chain continues. */
+    memset(&state, 0, sizeof(state));
+    state.next_sequence = 1u;
+    AC_CHECK(ac_test_verify_log_file(rotated, &state));
+    AC_CHECK(state.segment_markers == 1u);
+    AC_CHECK(state.rotation_failed_events == (unsigned int)logger.rotation_failures);
+    AC_CHECK(ac_test_verify_log_file(path, &state));
+    AC_CHECK(state.segment_markers == 2u);
+    AC_CHECK(state.next_sequence == logger.sequence + 1u);
+
+    ac_test_remove_log_generations(path, 2u);
+}
+
 static void test_policy_defaults(void)
 {
     AcPolicy *policy = (AcPolicy *)calloc(1u, sizeof(*policy));
@@ -1622,6 +1807,7 @@ static const AcCoreTestCase g_test_cases[] = {
     {"wide_to_utf8", test_wide_to_utf8},
     {"log_chain", test_log_chain_is_verifiable},
     {"log_rotation", test_log_rotation},
+    {"log_rotation_rename_failure", test_log_rotation_rename_failure},
     {"policy_defaults", test_policy_defaults},
     {"least_privilege_process_access", test_open_process_uses_read_only_access},
     {"self_scan", test_scan_of_self_produces_events},

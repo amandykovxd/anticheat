@@ -128,64 +128,90 @@ static bool ac_logger_reopen(AcLogger *logger, const wchar_t *mode)
     return true;
 }
 
-static void ac_logger_rotate_locked(AcLogger *logger)
+/*
+ * Shifts <path>.N-1 to <path>.N, moves the active file to <path>.1 and opens a
+ * new active file. Returns false when the active file could not be moved
+ * aside, for example because a reader opened it without FILE_SHARE_DELETE;
+ * *error then holds the Win32 error. The active file is then reopened for
+ * appending, never truncated, so no retained record is lost, and the next
+ * attempt waits for another max_bytes.
+ */
+static bool ac_logger_rotate_locked(AcLogger *logger, DWORD *error)
 {
     const size_t path_length = wcslen(logger->path);
     const size_t capacity = path_length + 24u;
     wchar_t *from;
     wchar_t *to;
     unsigned int index;
+    bool moved = true;
 
+    *error = ERROR_SUCCESS;
     if (logger->file != NULL) {
         (void)fclose(logger->file);
         logger->file = NULL;
     }
 
-    from = (wchar_t *)malloc(capacity * sizeof(wchar_t));
-    to = (wchar_t *)malloc(capacity * sizeof(wchar_t));
-    if (from == NULL || to == NULL) {
-        free(from);
-        free(to);
-        (void)ac_logger_reopen(logger, L"wb");
-        logger->bytes_written = 0;
-        return;
-    }
-
     if (logger->generations > 0) {
-        (void)swprintf(to, capacity, L"%ls.%u", logger->path, logger->generations);
-        (void)_wremove(to);
-
-        for (index = logger->generations; index > 1u; --index) {
-            (void)swprintf(from, capacity, L"%ls.%u", logger->path, index - 1u);
-            (void)swprintf(to, capacity, L"%ls.%u", logger->path, index);
+        from = (wchar_t *)malloc(capacity * sizeof(wchar_t));
+        to = (wchar_t *)malloc(capacity * sizeof(wchar_t));
+        if (from == NULL || to == NULL) {
+            free(from);
+            free(to);
+            *error = ERROR_NOT_ENOUGH_MEMORY;
+            moved = false;
+        } else {
+            (void)swprintf(to, capacity, L"%ls.%u", logger->path, logger->generations);
             (void)_wremove(to);
-            (void)_wrename(from, to);
+
+            for (index = logger->generations; index > 1u; --index) {
+                (void)swprintf(from, capacity, L"%ls.%u", logger->path, index - 1u);
+                (void)swprintf(to, capacity, L"%ls.%u", logger->path, index);
+                (void)_wremove(to);
+                (void)_wrename(from, to);
+            }
+
+            (void)swprintf(to, capacity, L"%ls.1", logger->path);
+            (void)_wremove(to);
+            if (_wrename(logger->path, to) != 0) {
+                *error = GetLastError();
+                if (*error == ERROR_SUCCESS) {
+                    *error = ERROR_GEN_FAILURE;
+                }
+                moved = false;
+            }
+            free(from);
+            free(to);
         }
-
-        (void)swprintf(to, capacity, L"%ls.1", logger->path);
-        (void)_wremove(to);
-        (void)_wrename(logger->path, to);
     }
 
-    free(from);
-    free(to);
-
-    if (!ac_logger_reopen(logger, L"wb")) {
-        ++logger->write_failures;
+    if (!moved) {
+        if (ac_logger_reopen(logger, L"ab")) {
+            /* Retry only after another max_bytes have been written. */
+            logger->bytes_written = 0;
+        }
+        return false;
     }
+
+    (void)ac_logger_reopen(logger, L"wb");
     logger->bytes_written = 0;
+    return true;
 }
 
 static bool ac_logger_write_raw_locked(AcLogger *logger, const char *line, size_t length)
 {
     bool ok = true;
 
-    if (logger->file != NULL) {
+    if (logger->file == NULL) {
+        /* The record is lost; the failure counter accounts for the gap. */
+        ok = false;
+        ++logger->write_failures;
+    } else {
         if (fwrite(line, 1u, length, logger->file) != length ||
             fputc('\n', logger->file) == EOF ||
             fflush(logger->file) != 0) {
             ok = false;
             ++logger->write_failures;
+            clearerr(logger->file);
         } else {
             logger->bytes_written += (uint64_t)length + 1u;
         }
@@ -226,20 +252,41 @@ static void ac_logger_emit_locked(
         return;
     }
 
+    if (logger->file == NULL && !logger->rotating) {
+        /* A failed reopen or a removed directory: try to resume. */
+        (void)ac_logger_reopen(logger, L"ab");
+    }
     if (logger->max_bytes > 0 && !logger->rotating &&
         logger->bytes_written >= logger->max_bytes) {
         char marker[256];
+        DWORD rotation_error = ERROR_SUCCESS;
 
         logger->rotating = true;
-        ac_logger_rotate_locked(logger);
-        (void)snprintf(
-            marker,
-            sizeof(marker),
-            "{\"reason\":\"size_limit\",\"max_bytes\":%" PRIu64
-            ",\"generations\":%u}",
-            logger->max_bytes,
-            logger->generations);
-        ac_logger_emit_locked(logger, AC_SEVERITY_INFO, "log_segment_opened", 0, marker);
+        if (ac_logger_rotate_locked(logger, &rotation_error)) {
+            (void)snprintf(
+                marker,
+                sizeof(marker),
+                "{\"reason\":\"size_limit\",\"max_bytes\":%" PRIu64
+                ",\"generations\":%u}",
+                logger->max_bytes,
+                logger->generations);
+            ac_logger_emit_locked(
+                logger, AC_SEVERITY_INFO, "log_segment_opened", 0, marker);
+        } else {
+            ++logger->rotation_failures;
+            (void)snprintf(
+                marker,
+                sizeof(marker),
+                "{\"reason\":\"rename_failed\",\"win32_error\":%lu,"
+                "\"max_bytes\":%" PRIu64 ",\"generations\":%u,"
+                "\"rotation_failures\":%" PRIu64 "}",
+                (unsigned long)rotation_error,
+                logger->max_bytes,
+                logger->generations,
+                logger->rotation_failures);
+            ac_logger_emit_locked(
+                logger, AC_SEVERITY_LOW, "log_rotation_failed", 0, marker);
+        }
         logger->rotating = false;
     }
 

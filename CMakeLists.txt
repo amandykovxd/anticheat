@@ -403,6 +403,7 @@ if(BUILD_TESTING)
         wide_to_utf8
         log_chain
         log_rotation
+        log_rotation_rename_failure
         policy_defaults
         least_privilege_process_access
         self_scan

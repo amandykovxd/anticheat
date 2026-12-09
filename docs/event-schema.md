@@ -89,6 +89,23 @@ Fields:
 | `generations` | unsigned integer |
 | `reason` | optional string; `size_limit` after rotation |
 
+### `log_rotation_failed`
+
+Severity: `low`. Windows collector.
+
+The active log reached `max_bytes` but could not be moved to `<path>.1`, for
+example because a reader opened it without `FILE_SHARE_DELETE`. The collector
+keeps appending to the same file, so no record is lost and the chain continues
+in it, and tries again after another `max_bytes`.
+
+| Field | Type |
+| --- | --- |
+| `reason` | `"rename_failed"` |
+| `win32_error` | unsigned integer |
+| `max_bytes` | unsigned integer |
+| `generations` | unsigned integer |
+| `rotation_failures` | unsigned integer; failures so far in this session |
+
 ### `agent_started`
 
 Severity: `info`.
@@ -234,6 +251,7 @@ Fields:
 - `terminated_target`: always `false`;
 - `log_write_failures`;
 - `log_truncated_lines`;
+- `log_rotation_failures` (Windows collector);
 - `exit_code`.
 
 ## Kernel transport events
