@@ -55,7 +55,7 @@ that made the change.
   (`log_rotation_failures`) and tries again after another `max_bytes`. A log
   that could not be reopened is retried on the next record, and each record
   lost meanwhile counts in `log_write_failures`
-  ([#63](https://github.com/amandykovxd/anticheat/pull/63)).
+  ([#68](https://github.com/amandykovxd/anticheat/pull/68)).
 - The shipper follows rotated generations in order and checks the identity of
   the file it actually opened, so a rotation between two reads no longer skips
   or repeats a segment ([#56](https://github.com/amandykovxd/anticheat/pull/56)).
