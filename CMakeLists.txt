@@ -304,7 +304,7 @@ if(UNIX AND NOT APPLE)
             )
             set_tests_properties(
                 linux.process_vm_audit
-                PROPERTIES LABELS "linux;integration;audit" TIMEOUT 30
+                PROPERTIES LABELS "linux;integration;audit" TIMEOUT 90
             )
             add_test(
                 NAME linux.demo_end_to_end

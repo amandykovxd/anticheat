@@ -346,6 +346,15 @@ stream cannot be opened. Without the flag it emits
 coverage gap. Audit records remain local-kernel evidence and are not reliable
 against a kernel attacker able to alter audit itself.
 
+The collector starts reading at the end of the audit log, so records written
+before it started are not reported. A record is parsed only once its newline
+has arrived. When the log is renamed and recreated, the old file is read to
+its end before the new one is read from its first byte; when it is truncated
+in place (copytruncate), reading restarts at offset 0. Files are identified by
+`(st_dev, st_ino)`. Both cases emit `linux_kernel_audit_rotated`, because
+records can still be missed if the log rotates more than once between two
+scans or if a copytruncate copy is taken after the last scan.
+
 ## Build the kernel driver
 
 Install Visual Studio 2022 with Desktop C++ support. `driver\packages.config`

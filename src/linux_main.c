@@ -25,6 +25,7 @@
 #define AC_LINUX_MAX_FDS 32768u
 #define AC_LINUX_JSON_PATH_CAPACITY (PATH_MAX * 6u + 1u)
 #define AC_LINUX_LOG_BODY_CAPACITY 32768u
+#define AC_LINUX_AUDIT_LINE_CAPACITY 8192u
 
 typedef AcJsonlLogger AcLinuxLogger;
 
@@ -47,7 +48,14 @@ typedef struct AcLinuxAuditSensor {
     const char *path;
     dev_t device;
     ino_t inode;
+    off_t offset;
+    size_t pending_length;
+    unsigned int missing_polls;
     bool available;
+    bool identity_known;
+    bool start_at_end;
+    bool discarding;
+    char pending[AC_LINUX_AUDIT_LINE_CAPACITY];
 } AcLinuxAuditSensor;
 
 static volatile sig_atomic_t g_stop;
@@ -634,48 +642,240 @@ static int ac_linux_audit_operation(const char *arch, const char *syscall_name)
     return 0;
 }
 
+static bool ac_linux_audit_process_line(
+    const char *line,
+    AcLinuxLogger *logger,
+    pid_t target_pid,
+    uint64_t scan_id)
+{
+    char key[64];
+    char arch[32];
+    char syscall_name[64];
+    char target_hex[32];
+    char actor_text[32];
+    char success_text[16];
+    char executable[PATH_MAX];
+    char escaped_executable[AC_LINUX_JSON_PATH_CAPACITY];
+    char details[AC_LINUX_JSON_PATH_CAPACITY + 512u];
+    char *end = NULL;
+    unsigned long target;
+    unsigned long actor;
+    int operation;
+    bool success;
+
+    if (strstr(line, "type=SYSCALL") == NULL ||
+        !ac_linux_audit_value(line, "key", key, sizeof(key)) ||
+        strcmp(key, "anticheat_process_vm") != 0 ||
+        !ac_linux_audit_value(line, "arch", arch, sizeof(arch)) ||
+        !ac_linux_audit_value(
+            line, "syscall", syscall_name, sizeof(syscall_name)) ||
+        !ac_linux_audit_value(line, "a0", target_hex, sizeof(target_hex)) ||
+        !ac_linux_audit_value(line, "pid", actor_text, sizeof(actor_text))) {
+        return false;
+    }
+    operation = ac_linux_audit_operation(arch, syscall_name);
+    if (operation == 0) {
+        return false;
+    }
+    errno = 0;
+    target = strtoul(target_hex, &end, 16);
+    if (errno != 0 || end == target_hex || *end != '\0' ||
+        target != (unsigned long)target_pid) {
+        return false;
+    }
+    errno = 0;
+    actor = strtoul(actor_text, &end, 10);
+    if (errno != 0 || end == actor_text || *end != '\0' || actor > INT_MAX) {
+        return false;
+    }
+    success = ac_linux_audit_value(
+                  line, "success", success_text, sizeof(success_text)) &&
+              strcmp(success_text, "yes") == 0;
+    if (!ac_linux_audit_value(line, "exe", executable, sizeof(executable))) {
+        (void)snprintf(executable, sizeof(executable), "%s", "<unavailable>");
+    }
+    if (!ac_json_escape(
+            executable, escaped_executable, sizeof(escaped_executable))) {
+        (void)snprintf(
+            escaped_executable,
+            sizeof(escaped_executable),
+            "%s",
+            "<path-escape-truncated>");
+    }
+    (void)snprintf(
+        details,
+        sizeof(details),
+        "{\"scan_id\":%" PRIu64
+        ",\"actor_pid\":%lu,\"operation\":\"%s\","
+        "\"success\":%s,\"executable\":\"%s\","
+        "\"source\":\"linux_audit\",\"verdict\":\"signal_only\"}",
+        scan_id,
+        actor,
+        operation == 2 ? "process_vm_writev" : "process_vm_readv",
+        success ? "true" : "false",
+        escaped_executable);
+    ac_linux_log(
+        logger,
+        operation == 2 && success ? "high" : "medium",
+        "linux_process_vm_access_observed",
+        target_pid,
+        details);
+    return true;
+}
+
+static void ac_linux_audit_reset_line(AcLinuxAuditSensor *sensor)
+{
+    sensor->pending_length = 0u;
+    sensor->discarding = false;
+}
+
+static void ac_linux_audit_close(AcLinuxAuditSensor *sensor)
+{
+    if (sensor->file != NULL) {
+        (void)fclose(sensor->file);
+        sensor->file = NULL;
+    }
+    sensor->available = false;
+}
+
+/*
+ * Opens the configured path. The first open after startup seeks to the end so
+ * retained history is not replayed. A later open resumes at the saved offset
+ * when (st_dev, st_ino) still names the file read before; any other file is a
+ * new generation and is read from its first byte.
+ */
 static bool ac_linux_audit_open(AcLinuxAuditSensor *sensor)
 {
     struct stat status;
+    FILE *file;
+    off_t resume = 0;
+    bool same_file;
 
-    sensor->file = fopen(sensor->path, "rb");
-    if (sensor->file == NULL || fstat(fileno(sensor->file), &status) != 0) {
-        if (sensor->file != NULL) {
-            (void)fclose(sensor->file);
-            sensor->file = NULL;
+    file = fopen(sensor->path, "rb");
+    if (file == NULL) {
+        if (errno == ENOENT) {
+            /* A log created after startup holds no history to skip. */
+            sensor->start_at_end = false;
         }
         sensor->available = false;
         return false;
     }
+    if (fstat(fileno(file), &status) != 0) {
+        (void)fclose(file);
+        sensor->available = false;
+        return false;
+    }
+    same_file = sensor->identity_known && !sensor->start_at_end &&
+                status.st_dev == sensor->device &&
+                status.st_ino == sensor->inode &&
+                status.st_size >= sensor->offset;
+    if (sensor->start_at_end) {
+        resume = status.st_size;
+    } else if (same_file) {
+        resume = sensor->offset;
+    }
+    if (resume > 0 && fseeko(file, resume, SEEK_SET) != 0) {
+        (void)fclose(file);
+        sensor->available = false;
+        return false;
+    }
+    if (!same_file) {
+        ac_linux_audit_reset_line(sensor);
+    }
+    sensor->file = file;
     sensor->device = status.st_dev;
     sensor->inode = status.st_ino;
+    sensor->offset = resume;
+    sensor->identity_known = true;
+    sensor->start_at_end = false;
+    sensor->missing_polls = 0u;
     sensor->available = true;
     return true;
 }
 
-static bool ac_linux_audit_refresh(AcLinuxAuditSensor *sensor)
+/*
+ * Reads the open file to its current end. Only newline-terminated records are
+ * parsed; a trailing fragment stays in sensor->pending until the rest of the
+ * record arrives. A record longer than the buffer is skipped as a whole.
+ */
+static void ac_linux_audit_drain(
+    AcLinuxAuditSensor *sensor,
+    FILE *file,
+    AcLinuxLogger *logger,
+    pid_t target_pid,
+    uint64_t scan_id,
+    size_t *signals)
 {
-    struct stat status;
+    char chunk[4096];
+    size_t count;
 
-    if (sensor->path == NULL) {
-        return true;
+    clearerr(file);
+    while ((count = fread(chunk, 1u, sizeof(chunk), file)) > 0u) {
+        size_t start = 0u;
+
+        sensor->offset += (off_t)count;
+        while (start < count) {
+            const char *newline =
+                (const char *)memchr(chunk + start, '\n', count - start);
+            const size_t stop =
+                newline != NULL ? (size_t)(newline - chunk) : count;
+            const size_t length = stop - start;
+
+            if (!sensor->discarding) {
+                if (length < sizeof(sensor->pending) - sensor->pending_length) {
+                    memcpy(
+                        sensor->pending + sensor->pending_length,
+                        chunk + start,
+                        length);
+                    sensor->pending_length += length;
+                } else {
+                    sensor->discarding = true;
+                }
+            }
+            if (newline == NULL) {
+                break;
+            }
+            if (!sensor->discarding) {
+                sensor->pending[sensor->pending_length] = '\0';
+                if (ac_linux_audit_process_line(
+                        sensor->pending, logger, target_pid, scan_id)) {
+                    ++*signals;
+                }
+            }
+            ac_linux_audit_reset_line(sensor);
+            start = stop + 1u;
+        }
+        if (count < sizeof(chunk)) {
+            break;
+        }
     }
-    if (!sensor->available || sensor->file == NULL) {
-        return ac_linux_audit_open(sensor);
-    }
-    if (stat(sensor->path, &status) != 0) {
-        (void)fclose(sensor->file);
-        sensor->file = NULL;
-        sensor->available = false;
-        return false;
-    }
-    if (status.st_dev == sensor->device && status.st_ino == sensor->inode) {
-        return true;
-    }
-    (void)fclose(sensor->file);
-    sensor->file = NULL;
-    sensor->available = false;
-    return ac_linux_audit_open(sensor);
+}
+
+static void ac_linux_audit_gap(
+    const AcLinuxAuditSensor *sensor,
+    AcLinuxLogger *logger,
+    pid_t target_pid,
+    uint64_t scan_id,
+    const char *reason)
+{
+    char details[512];
+
+    (void)snprintf(
+        details,
+        sizeof(details),
+        "{\"scan_id\":%" PRIu64 ",\"source\":\"linux_audit\","
+        "\"reason\":\"%s\",\"previous_device\":%ju,"
+        "\"previous_inode\":%ju,\"previous_offset\":%jd,"
+        "\"partial_record_discarded\":%s,"
+        "\"verdict\":\"possible_coverage_gap\"}",
+        scan_id,
+        reason,
+        (uintmax_t)sensor->device,
+        (uintmax_t)sensor->inode,
+        (intmax_t)sensor->offset,
+        (sensor->pending_length > 0u || sensor->discarding) ? "true" : "false");
+    ac_linux_log(
+        logger, "medium", "linux_kernel_audit_rotated", target_pid, details);
 }
 
 static bool ac_linux_scan_audit(
@@ -685,92 +885,64 @@ static bool ac_linux_scan_audit(
     uint64_t scan_id,
     size_t *signals_out)
 {
-    char line[8192];
+    struct stat status;
+    FILE *file;
 
     *signals_out = 0u;
-    if (!ac_linux_audit_refresh(sensor)) {
-        return false;
-    }
-    if (!sensor->available || sensor->file == NULL) {
+    if (sensor->path == NULL) {
         return true;
     }
-    clearerr(sensor->file);
-    while (fgets(line, sizeof(line), sensor->file) != NULL) {
-        char key[64];
-        char arch[32];
-        char syscall_name[64];
-        char target_hex[32];
-        char actor_text[32];
-        char success_text[16];
-        char executable[PATH_MAX];
-        char escaped_executable[AC_LINUX_JSON_PATH_CAPACITY];
-        char details[AC_LINUX_JSON_PATH_CAPACITY + 512u];
-        char *end = NULL;
-        unsigned long target;
-        unsigned long actor;
-        int operation;
-        bool success;
-
-        if (strstr(line, "type=SYSCALL") == NULL ||
-            !ac_linux_audit_value(line, "key", key, sizeof(key)) ||
-            strcmp(key, "anticheat_process_vm") != 0 ||
-            !ac_linux_audit_value(line, "arch", arch, sizeof(arch)) ||
-            !ac_linux_audit_value(
-                line, "syscall", syscall_name, sizeof(syscall_name)) ||
-            !ac_linux_audit_value(line, "a0", target_hex, sizeof(target_hex)) ||
-            !ac_linux_audit_value(line, "pid", actor_text, sizeof(actor_text))) {
-            continue;
-        }
-        operation = ac_linux_audit_operation(arch, syscall_name);
-        if (operation == 0) {
-            continue;
-        }
-        errno = 0;
-        target = strtoul(target_hex, &end, 16);
-        if (errno != 0 || end == target_hex || *end != '\0' ||
-            target != (unsigned long)target_pid) {
-            continue;
-        }
-        errno = 0;
-        actor = strtoul(actor_text, &end, 10);
-        if (errno != 0 || end == actor_text || *end != '\0' || actor > INT_MAX) {
-            continue;
-        }
-        success = ac_linux_audit_value(
-                      line, "success", success_text, sizeof(success_text)) &&
-                  strcmp(success_text, "yes") == 0;
-        if (!ac_linux_audit_value(
-                line, "exe", executable, sizeof(executable))) {
-            (void)snprintf(executable, sizeof(executable), "%s", "<unavailable>");
-        }
-        if (!ac_json_escape(
-                executable, escaped_executable, sizeof(escaped_executable))) {
-            (void)snprintf(
-                escaped_executable,
-                sizeof(escaped_executable),
-                "%s",
-                "<path-escape-truncated>");
-        }
-        (void)snprintf(
-            details,
-            sizeof(details),
-            "{\"scan_id\":%" PRIu64
-            ",\"actor_pid\":%lu,\"operation\":\"%s\","
-            "\"success\":%s,\"executable\":\"%s\","
-            "\"source\":\"linux_audit\",\"verdict\":\"signal_only\"}",
-            scan_id,
-            actor,
-            operation == 2 ? "process_vm_writev" : "process_vm_readv",
-            success ? "true" : "false",
-            escaped_executable);
-        ac_linux_log(
-            logger,
-            operation == 2 && success ? "high" : "medium",
-            "linux_process_vm_access_observed",
-            target_pid,
-            details);
-        ++*signals_out;
+    if (sensor->file == NULL && !ac_linux_audit_open(sensor)) {
+        return false;
     }
+    file = sensor->file;
+    if (file == NULL) {
+        return false;
+    }
+    /* copytruncate: same inode, but shorter than what was already read. */
+    if (fstat(fileno(file), &status) == 0 && status.st_size < sensor->offset) {
+        ac_linux_audit_gap(sensor, logger, target_pid, scan_id, "truncated");
+        if (fseeko(file, 0, SEEK_SET) != 0) {
+            ac_linux_audit_close(sensor);
+            sensor->identity_known = false;
+            return false;
+        }
+        sensor->offset = 0;
+        ac_linux_audit_reset_line(sensor);
+    }
+    ac_linux_audit_drain(sensor, file, logger, target_pid, scan_id, signals_out);
+
+    if (stat(sensor->path, &status) != 0) {
+        /*
+         * Rotation renames the log before the writer creates the next one.
+         * Keep the old descriptor for one more scan before declaring a loss.
+         */
+        ++sensor->missing_polls;
+        if (sensor->missing_polls < 2u) {
+            return true;
+        }
+        ac_linux_audit_close(sensor);
+        return false;
+    }
+    sensor->missing_polls = 0u;
+    if (status.st_dev == sensor->device && status.st_ino == sensor->inode) {
+        return true;
+    }
+
+    /* Rotated: the old generation was read to EOF above; switch files. */
+    ac_linux_audit_gap(sensor, logger, target_pid, scan_id, "rotated");
+    ac_linux_audit_close(sensor);
+    ac_linux_audit_reset_line(sensor);
+    sensor->identity_known = false;
+    sensor->start_at_end = false;
+    if (!ac_linux_audit_open(sensor)) {
+        return false;
+    }
+    file = sensor->file;
+    if (file == NULL) {
+        return false;
+    }
+    ac_linux_audit_drain(sensor, file, logger, target_pid, scan_id, signals_out);
     return true;
 }
 
@@ -804,6 +976,7 @@ int main(int argc, char **argv)
     }
     memset(&audit_sensor, 0, sizeof(audit_sensor));
     audit_sensor.path = options.audit_log_path;
+    audit_sensor.start_at_end = true;
     (void)signal(SIGINT, ac_linux_signal);
     (void)signal(SIGTERM, ac_linux_signal);
 
@@ -983,9 +1156,7 @@ cleanup:
         "agent_stopped",
         options.pid,
         details);
-    if (audit_sensor.file != NULL) {
-        (void)fclose(audit_sensor.file);
-    }
+    ac_linux_audit_close(&audit_sensor);
     ac_jsonl_logger_close(&logger);
     return exit_code;
 }

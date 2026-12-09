@@ -805,6 +805,7 @@ The Linux procfs collector emits:
 - `linux_uinput_owner_observed`;
 - `linux_kernel_audit_connected`;
 - `linux_process_vm_access_observed`;
+- `linux_kernel_audit_rotated`;
 - `linux_kernel_audit_lost`;
 - `linux_kernel_audit_unavailable`.
 
@@ -813,6 +814,17 @@ success state, executable, source `linux_audit`, and verdict `signal_only`.
 Successful `process_vm_writev` is `high`; reads and failed attempts are
 `medium`. `linux_kernel_audit_unavailable` is a capability gap: procfs alone
 cannot identify callers of these system calls.
+
+The audit sensor starts at the end of the log and parses only complete,
+newline-terminated records. `linux_kernel_audit_rotated` (`medium`) is emitted
+when the log is replaced by a file with a different `(st_dev, st_ino)`
+(`reason` `rotated`; the old file was read to its end first) or shrinks below
+the read offset (`reason` `truncated`, copytruncate). It contains `scan_id`,
+`reason`, `previous_device`, `previous_inode`, `previous_offset`,
+`partial_record_discarded`, source `linux_audit`, and verdict
+`possible_coverage_gap`: records are missed if the log rotates more than once
+between two scans. A log path that is missing on two consecutive scans is
+reported as `linux_kernel_audit_lost`.
 
 ### `module_file_identity_changed`
 
