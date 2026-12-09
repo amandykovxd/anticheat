@@ -45,7 +45,12 @@ jobs:
             throw "nuget restore exited with $LASTEXITCODE"
           }
 
-      - name: Build WDK driver
+      # Code Analysis for Drivers runs in the same compile: /analyze with the
+      # PREfast driver plugin (drivers.dll) and the WDK "must fix" rule set
+      # that AcTelemetry.vcxproj selects. The project builds with /WX, so a
+      # PREfast warning is a compile error; the log check below also fails the
+      # job if a warning slips through or the analysis silently stops running.
+      - name: Build and analyze WDK driver
         shell: pwsh
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} `
@@ -59,6 +64,7 @@ jobs:
           }
           $output = Join-Path $PWD 'out\driver\x64\Release'
           New-Item -ItemType Directory -Force $output | Out-Null
+          $buildLog = Join-Path $PWD 'out\driver\msbuild.log'
           & $msbuild 'driver\AcTelemetry.vcxproj' `
             /m `
             /p:Configuration=Release `
@@ -66,10 +72,28 @@ jobs:
             /p:DebugSymbols=true `
             /p:DebugType=full `
             /p:SignMode=Off `
-            "/p:OutDir=$output\"
-          if ($LASTEXITCODE -ne 0) {
-            throw "driver build exited with $LASTEXITCODE"
+            /p:RunCodeAnalysis=true `
+            /p:CodeAnalysisTreatWarningsAsErrors=true `
+            "/p:OutDir=$output\" `
+            "/flp:LogFile=$buildLog;Verbosity=normal"
+          $buildExitCode = $LASTEXITCODE
+          $findings = Select-String -Path $buildLog `
+            -Pattern ': (warning|error) C(6|26|28)\d{3}\b' |
+            ForEach-Object { $_.Line.Trim() } |
+            Sort-Object -Unique
+          if ($findings) {
+            $findings | ForEach-Object { Write-Output "::error::$_" }
+            throw "Code Analysis for Drivers reported $(@($findings).Count) finding(s)"
           }
+          if ($buildExitCode -ne 0) {
+            throw "driver build exited with $buildExitCode"
+          }
+          foreach ($expected in @('/analyze', 'drivers.dll', 'DriverMustFixRules.ruleset')) {
+            if (-not (Select-String -Path $buildLog -SimpleMatch $expected -Quiet)) {
+              throw "The driver compile did not run Code Analysis for Drivers ($expected missing)"
+            }
+          }
+          Write-Output 'Code Analysis for Drivers: no findings in driver\src\driver.c'
           $driver = Join-Path $output 'AcTelemetry.sys'
           if (-not (Test-Path $driver)) {
             throw 'AcTelemetry.sys was not produced'

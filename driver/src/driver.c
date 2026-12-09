@@ -109,27 +109,22 @@ static const GUID g_device_class_guid = {
 DRIVER_INITIALIZE DriverEntry;
 DRIVER_UNLOAD AcDriverUnload;
 
+/*
+ * Code Analysis for Drivers checks every MajorFunction assignment against
+ * these _Dispatch_type_ annotations (C28168, C28169), so each dispatch
+ * routine names the IRP major functions it is installed for. Every other
+ * entry keeps the I/O manager's default, which completes the request with
+ * STATUS_INVALID_DEVICE_REQUEST.
+ */
+_Dispatch_type_(IRP_MJ_CREATE)
+_Dispatch_type_(IRP_MJ_CLOSE)
 DRIVER_DISPATCH AcDispatchCreateClose;
 
+_Dispatch_type_(IRP_MJ_CLEANUP)
 DRIVER_DISPATCH AcDispatchCleanup;
 
+_Dispatch_type_(IRP_MJ_DEVICE_CONTROL)
 DRIVER_DISPATCH AcDispatchDeviceControl;
-
-static NTSTATUS AcCompleteIrp(
-    PIRP irp,
-    NTSTATUS status,
-    ULONG_PTR information);
-
-static NTSTATUS AcDispatchUnsupported(
-    PDEVICE_OBJECT device_object,
-    PIRP irp)
-{
-    UNREFERENCED_PARAMETER(device_object);
-    return AcCompleteIrp(
-        irp,
-        STATUS_INVALID_DEVICE_REQUEST,
-        0);
-}
 
 static NTSTATUS AcCompleteIrp(PIRP irp, NTSTATUS status, ULONG_PTR information)
 {
@@ -702,6 +697,7 @@ static VOID AcGetStats(AcDriverStats *stats)
     KeReleaseSpinLock(&g_extension->lock, old_irql);
 }
 
+_Use_decl_annotations_
 NTSTATUS AcDispatchCreateClose(
     PDEVICE_OBJECT device_object,
     PIRP irp)
@@ -716,6 +712,7 @@ NTSTATUS AcDispatchCreateClose(
  * itself alive, so the session is released as soon as its owner goes away.
  * IRP_MJ_CLOSE may be delayed by such references and is not used for this.
  */
+_Use_decl_annotations_
 NTSTATUS AcDispatchCleanup(
     PDEVICE_OBJECT device_object,
     PIRP irp)
@@ -725,6 +722,7 @@ NTSTATUS AcDispatchCleanup(
     return AcCompleteIrp(irp, STATUS_SUCCESS, 0);
 }
 
+_Use_decl_annotations_
 NTSTATUS AcDispatchDeviceControl(
     PDEVICE_OBJECT device_object,
     PIRP irp)
@@ -897,14 +895,9 @@ NTSTATUS DriverEntry(
             L"D:P(A;;GA;;;SY)");
     PDEVICE_OBJECT device_object = NULL;
     NTSTATUS status;
-    ULONG index;
 
     UNREFERENCED_PARAMETER(registry_path);
 
-    for (index = 0; index <= IRP_MJ_MAXIMUM_FUNCTION; ++index) {
-        driver_object->MajorFunction[index] =
-            AcDispatchUnsupported;
-    }
     driver_object->MajorFunction[IRP_MJ_CREATE] =
         AcDispatchCreateClose;
     driver_object->MajorFunction[IRP_MJ_CLEANUP] =

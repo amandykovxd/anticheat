@@ -7,6 +7,16 @@ that made the change.
 
 ## [Unreleased]
 
+### Changed
+
+- **The kernel driver gets static analysis.** CodeQL now also builds
+  `driver/AcTelemetry.vcxproj`, so `driver/src/driver.c` is in its results,
+  and the job fails if the driver source is missing from the CodeQL
+  database. The `windows x64 kernel driver` job builds with Code Analysis
+  for Drivers (PREfast with the WDK `DriverMustFixRules` rule set) and fails
+  on any finding
+  ([#82](https://github.com/amandykovxd/anticheat/pull/82)).
+
 ### Added
 
 - **Signed manifest entries can pin file size and location.** An
