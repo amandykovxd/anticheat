@@ -177,6 +177,180 @@ static bool ac_envelope_file_name(const char *text, size_t length)
     return ac_envelope_valid_utf8((const uint8_t *)text, length);
 }
 
+/*
+ * Root-relative path: '/'-separated segments, each a valid file name other
+ * than "." or "..", whose last segment equals the entry's file name byte for
+ * byte. An empty segment (leading, trailing, or doubled '/'), '\' and ':' are
+ * rejected, so absolute, drive-relative, and UNC paths cannot be expressed.
+ */
+static bool ac_envelope_relative_path(
+    const char *text,
+    size_t length,
+    const char *file_name,
+    size_t file_name_length)
+{
+    size_t start = 0;
+
+    if (length == 0 || length >= AC_MANIFEST_ENVELOPE_PATH_SIZE) {
+        return false;
+    }
+    for (;;) {
+        const char *slash = (const char *)memchr(text + start, '/', length - start);
+        const size_t end = slash == NULL ? length : (size_t)(slash - text);
+        const size_t segment_length = end - start;
+
+        if (!ac_envelope_file_name(text + start, segment_length) ||
+            (segment_length == 1u && text[start] == '.') ||
+            (segment_length == 2u && text[start] == '.' && text[start + 1u] == '.')) {
+            return false;
+        }
+        if (slash == NULL) {
+            return segment_length == file_name_length &&
+                   memcmp(text + start, file_name, file_name_length) == 0;
+        }
+        start = end + 1u;
+    }
+}
+
+/* Splits the next space-separated token; the remainder starts after it. */
+static bool ac_envelope_next_token(
+    const char **cursor,
+    const char *end,
+    const char **token_out,
+    size_t *token_length_out)
+{
+    const char *space;
+
+    if (*cursor == end) {
+        return false;
+    }
+    space = (const char *)memchr(*cursor, ' ', (size_t)(end - *cursor));
+    *token_out = *cursor;
+    if (space == NULL) {
+        *token_length_out = (size_t)(end - *cursor);
+        *cursor = end;
+    } else {
+        *token_length_out = (size_t)(space - *cursor);
+        *cursor = space + 1u;
+        if (*cursor == end) {
+            return false; /* trailing space */
+        }
+    }
+    return true;
+}
+
+static bool ac_envelope_attribute(
+    const char *token,
+    size_t token_length,
+    const char *name,
+    const char **value_out,
+    size_t *value_length_out)
+{
+    const size_t name_length = strlen(name);
+
+    if (token_length <= name_length ||
+        memcmp(token, name, name_length) != 0) {
+        return false;
+    }
+    *value_out = token + name_length;
+    *value_length_out = token_length - name_length;
+    return true;
+}
+
+/*
+ * Parses "<file-name>[ size=<decimal>][ path=<rel-path>]". Each attribute
+ * appears at most once and in this order; any other token is malformed.
+ */
+static bool ac_envelope_entry_tail(
+    const char *text,
+    size_t length,
+    AcManifestEnvelopeEntry *entry)
+{
+    const char *const end = text + length;
+    const char *cursor = text;
+    const char *token;
+    const char *value;
+    size_t token_length;
+    size_t value_length;
+    size_t name_length;
+
+    if (!ac_envelope_next_token(&cursor, end, &token, &token_length) ||
+        !ac_envelope_file_name(token, token_length)) {
+        return false;
+    }
+    memcpy(entry->file_name, token, token_length);
+    entry->file_name[token_length] = '\0';
+    name_length = token_length;
+    if (cursor == end) {
+        return token + token_length == end;
+    }
+
+    if (!ac_envelope_next_token(&cursor, end, &token, &token_length)) {
+        return false;
+    }
+    if (ac_envelope_attribute(token, token_length, "size=", &value, &value_length)) {
+        if (!ac_envelope_decimal(value, value_length, &entry->size)) {
+            return false;
+        }
+        entry->has_size = true;
+        if (cursor == end) {
+            return token + token_length == end;
+        }
+        if (!ac_envelope_next_token(&cursor, end, &token, &token_length)) {
+            return false;
+        }
+    }
+    if (!ac_envelope_attribute(token, token_length, "path=", &value, &value_length) ||
+        token + token_length != end ||
+        !ac_envelope_relative_path(value, value_length, entry->file_name, name_length)) {
+        return false;
+    }
+    memcpy(entry->path, value, value_length);
+    entry->path[value_length] = '\0';
+    return true;
+}
+
+bool ac_manifest_envelope_parse_entry(
+    const char *text,
+    size_t length,
+    AcManifestEnvelopeEntry *entry_out)
+{
+    const char *first_space;
+    const char *digest_text;
+    size_t kind_length;
+    AcManifestEnvelopeEntry entry;
+
+    if (entry_out == NULL) {
+        return false;
+    }
+    memset(entry_out, 0, sizeof(*entry_out));
+    if (text == NULL) {
+        return false;
+    }
+    first_space = (const char *)memchr(text, ' ', length);
+    if (first_space == NULL) {
+        return false;
+    }
+    memset(&entry, 0, sizeof(entry));
+    kind_length = (size_t)(first_space - text);
+    if (kind_length == 6u && memcmp(text, "module", 6u) == 0) {
+        entry.kind = AC_MANIFEST_ENVELOPE_MODULE;
+    } else if (kind_length == 6u && memcmp(text, "driver", 6u) == 0) {
+        entry.kind = AC_MANIFEST_ENVELOPE_DRIVER;
+    } else {
+        return false;
+    }
+    digest_text = first_space + 1u;
+    if (length < kind_length + 1u + 64u + 2u ||
+        digest_text[64] != ' ' ||
+        !ac_envelope_lower_hex(digest_text, AC_SHA256_DIGEST_SIZE, entry.sha256) ||
+        !ac_envelope_entry_tail(digest_text + 65u, length - kind_length - 66u, &entry)) {
+        return false;
+    }
+    *entry_out = entry;
+    return true;
+}
+
 static bool ac_envelope_application(const char *text, size_t length)
 {
     size_t index;
@@ -376,41 +550,13 @@ AcManifestEnvelopeStatus ac_manifest_envelope_verify(
     }
 
     while (ac_envelope_next_line(&cursor, &line)) {
-        const char *first_space = (const char *)memchr(line.text, ' ', line.length);
-        const char *digest_text;
-        const char *name_text;
-        size_t kind_length;
-        size_t name_length;
-        AcManifestEnvelopeEntryKind kind;
-        uint8_t digest[AC_SHA256_DIGEST_SIZE];
-        char file_name[AC_MANIFEST_ENVELOPE_FILE_NAME_SIZE];
+        AcManifestEnvelopeEntry entry;
 
-        if (first_space == NULL ||
-            envelope.entry_count >= AC_MANIFEST_ENVELOPE_MAX_ENTRIES) {
+        if (envelope.entry_count >= AC_MANIFEST_ENVELOPE_MAX_ENTRIES ||
+            !ac_manifest_envelope_parse_entry(line.text, line.length, &entry)) {
             return AC_MANIFEST_ENVELOPE_MALFORMED;
         }
-        kind_length = (size_t)(first_space - line.text);
-        if (kind_length == 6u && memcmp(line.text, "module", 6u) == 0) {
-            kind = AC_MANIFEST_ENVELOPE_MODULE;
-        } else if (kind_length == 6u && memcmp(line.text, "driver", 6u) == 0) {
-            kind = AC_MANIFEST_ENVELOPE_DRIVER;
-        } else {
-            return AC_MANIFEST_ENVELOPE_MALFORMED;
-        }
-        digest_text = first_space + 1u;
-        if (line.length < kind_length + 1u + 64u + 2u ||
-            digest_text[64] != ' ' ||
-            !ac_envelope_lower_hex(digest_text, AC_SHA256_DIGEST_SIZE, digest)) {
-            return AC_MANIFEST_ENVELOPE_MALFORMED;
-        }
-        name_text = digest_text + 65u;
-        name_length = line.length - kind_length - 66u;
-        if (!ac_envelope_file_name(name_text, name_length)) {
-            return AC_MANIFEST_ENVELOPE_MALFORMED;
-        }
-        memcpy(file_name, name_text, name_length);
-        file_name[name_length] = '\0';
-        if (!callback(user, kind, digest, file_name)) {
+        if (!callback(user, &entry)) {
             return AC_MANIFEST_ENVELOPE_ENTRY_REJECTED;
         }
         ++envelope.entry_count;

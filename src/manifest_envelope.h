@@ -15,6 +15,7 @@
 #define AC_MANIFEST_ENVELOPE_KEY_ID_HEX_SIZE 17u
 #define AC_MANIFEST_ENVELOPE_APPLICATION_SIZE 65u
 #define AC_MANIFEST_ENVELOPE_FILE_NAME_SIZE 260u
+#define AC_MANIFEST_ENVELOPE_PATH_SIZE 260u
 
 typedef enum AcManifestEnvelopeStatus {
     AC_MANIFEST_ENVELOPE_OK = 0,
@@ -50,15 +51,43 @@ typedef struct AcManifestEnvelope {
 } AcManifestEnvelope;
 
 /*
+ * One entry line:
+ *
+ *   <kind> SP <sha256> SP <file-name> [SP "size=" <decimal>] [SP "path=" <rel-path>]
+ *
+ * `file_name` is NUL-terminated UTF-8 without path separators. `has_size`
+ * and `size` carry the optional exact file size in bytes. `path` is empty
+ * when absent; otherwise it is the '/'-separated path of the file relative
+ * to the application directory, and its last segment equals `file_name`.
+ */
+typedef struct AcManifestEnvelopeEntry {
+    AcManifestEnvelopeEntryKind kind;
+    uint8_t sha256[AC_SHA256_DIGEST_SIZE];
+    char file_name[AC_MANIFEST_ENVELOPE_FILE_NAME_SIZE];
+    bool has_size;
+    uint64_t size;
+    char path[AC_MANIFEST_ENVELOPE_PATH_SIZE];
+} AcManifestEnvelopeEntry;
+
+/*
  * Receives one entry after the signature, validity window, and rollback floor
- * have been accepted. `file_name` is NUL-terminated UTF-8 without path
- * separators. Returning false aborts with AC_MANIFEST_ENVELOPE_ENTRY_REJECTED.
+ * have been accepted. Returning false aborts with
+ * AC_MANIFEST_ENVELOPE_ENTRY_REJECTED.
  */
 typedef bool (*AcManifestEnvelopeEntryCallback)(
     void *user,
-    AcManifestEnvelopeEntryKind kind,
-    const uint8_t sha256[AC_SHA256_DIGEST_SIZE],
-    const char *file_name);
+    const AcManifestEnvelopeEntry *entry);
+
+/*
+ * Parses one entry line, without its LF, by the grammar above. Used by
+ * ac_manifest_envelope_verify after the signature is accepted; exposed so the
+ * grammar can be tested and fuzzed without signing. `entry_out` is zeroed on
+ * failure.
+ */
+bool ac_manifest_envelope_parse_entry(
+    const char *text,
+    size_t length,
+    AcManifestEnvelopeEntry *entry_out);
 
 /*
  * Verifies an ac-manifest-v2 document. The signature is checked before any

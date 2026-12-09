@@ -31,6 +31,8 @@ include(CTest)
 if(BUILD_TESTING)
     add_executable(anticheat_portable_tests tests/test_portable.c)
     target_link_libraries(anticheat_portable_tests PRIVATE anticheat_portable)
+    target_compile_definitions(anticheat_portable_tests PRIVATE
+        AC_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     ac_enable_warnings(anticheat_portable_tests)
 
     set(AC_PORTABLE_TEST_CASES
@@ -66,6 +68,8 @@ if(BUILD_TESTING)
         manifest_envelope_tamper
         manifest_envelope_validity
         manifest_envelope_malformed
+        manifest_envelope_attributes
+        manifest_envelope_entry_grammar
         jsonl_log_chain
         jsonl_log_placeholder
         jsonl_log_write_failure
@@ -445,6 +449,8 @@ if(BUILD_TESTING)
         manifest_signed_load
         manifest_signed_rejections
         manifest_integrity_violation
+        manifest_size_path
+        manifest_integrity_size_path
         threat_process_indicators
         threat_device_indicators
         threat_posture_classification

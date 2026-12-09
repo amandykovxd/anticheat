@@ -150,7 +150,10 @@ server-side rule, not more code.
 membership is no longer the authorization boundary when a pinned manifest is
 configured. The collector hashes loader-visible modules inside allowed roots
 and emits `module_manifest_violation` when a basename is absent or its SHA-256
-does not match. The same policy applies to the startup driver snapshot.
+does not match. Signed entries with `path=` also report an authentic copy
+loaded from another directory (`manifest_path_mismatch`), and `size=` is
+checked before the file is hashed. The same policy applies to the startup
+driver snapshot.
 
 This is the cheapest bypass in the system: copy the payload into the game
 folder and load it normally.
