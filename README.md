@@ -189,8 +189,8 @@ are additionally tested with AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ### Automated test inventory
 
-Windows builds register 80 independent CTest cases: 36 portable algorithms,
-37 Windows collector/core behaviors, 3 CLI contracts, and the transport,
+Windows builds register 82 independent CTest cases: 36 portable algorithms,
+39 Windows collector/core behaviors, 3 CLI contracts, and the transport,
 manifest-signing, log-verifier, and watchdog suites.
 macOS builds register 47 cases: 36 portable cases, 3 CLI contracts, one live
 self-scan, one suspicious-region integration test, one log-rotation

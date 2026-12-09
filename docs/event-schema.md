@@ -270,8 +270,37 @@ In `--kernel` mode the collector continues with user-mode telemetry. In
 Severity: `high`.
 
 The driver rejected `IOCTL_AC_SET_TARGET`. The payload contains the Win32
-error code returned by `DeviceIoControl` and reason
-`session_registration_rejected`.
+error code returned by `DeviceIoControl` and one of these reasons:
+
+| `reason` | Condition |
+| --- | --- |
+| `target_exited` | The target process has already exited. The driver returns `STATUS_PROCESS_IS_TERMINATING` (Win32 `5`); the collector confirms the exit through its own process handle. |
+| `session_conflict` | Win32 `5` while the target is still running: another session owns the driver. |
+| `target_not_found` | Win32 `87`: no process has the target PID. |
+| `session_registration_rejected` | Any other error. |
+
+### `kernel_previous_session_abandoned`
+
+Severity: `high`.
+
+The driver set `AC_DRIVER_EVENT_FLAG_PREVIOUS_SESSION_ABANDONED` on the
+`TARGET_CHANGED` event that opened this session: the previous session ended
+because its collector's device handle was closed without clearing the target,
+which happens when that collector crashes or is terminated. The record is
+emitted in addition to `kernel_target_changed`.
+
+Fields:
+
+- `driver_sequence`;
+- `abandoned_owner_pid`: PID of the process that registered the abandoned
+  session;
+- `sessions_abandoned`: sessions released this way since the driver loaded;
+- `reason`: `owner_handle_closed_without_clear`;
+- `previous_session_complete`: `false`;
+- `possible_attack`: `collector_termination`.
+
+Kernel telemetry for the previous session's target ended when its collector
+stopped; consumers should treat that session's kernel evidence as incomplete.
 
 ### Kernel callback event envelope
 
@@ -333,6 +362,7 @@ Driver event flags:
 | `0x00000004` | `AC_DRIVER_EVENT_FLAG_PATH_UNAVAILABLE` |
 | `0x00000008` | `AC_DRIVER_EVENT_FLAG_HANDLE_DUPLICATE` |
 | `0x00000010` | `AC_DRIVER_EVENT_FLAG_KERNEL_HANDLE` |
+| `0x00000020` | `AC_DRIVER_EVENT_FLAG_PREVIOUS_SESSION_ABANDONED` |
 
 ### `kernel_process_handle_requested`
 

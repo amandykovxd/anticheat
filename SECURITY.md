@@ -74,7 +74,17 @@ The current driver:
 - exposes only fixed-size, versioned structures;
 - uses `METHOD_BUFFERED` for all IOCTLs;
 - validates input size, protocol version, reserved fields, session ID, and
-  target PID;
+  target PID, and rejects a target process that has already exited with
+  `STATUS_PROCESS_IS_TERMINATING`;
+- holds a reference to the target `EPROCESS` while it is registered and
+  identifies the target by that object, so a reused PID cannot inherit the
+  registration; the reference is released on target exit, target change,
+  session release and unload;
+- binds the session to the file object that registered it and releases the
+  session when that handle is closed (`IRP_MJ_CLEANUP`), so a crashed or
+  terminated collector cannot leave the driver locked to a dead session;
+  the next session's `TARGET_CHANGED` event carries
+  `PREVIOUS_SESSION_ABANDONED`;
 - uses `IoCreateDeviceSecure` with
   `D:P(A;;GA;;;SY)`;
 - creates an exclusive device handle;
@@ -172,8 +182,11 @@ Required driver checks:
 1. IOCTL input and output buffer lengths meet the structure contract.
 2. target requests contain the current protocol version.
 3. reserved fields are zero.
-4. nonzero target PIDs resolve to a live process at registration time.
-5. session IDs are nonzero and cannot replace another active session.
+4. nonzero target PIDs resolve to a process that has not exited
+   (`PsGetProcessExitStatus` returns `STATUS_PENDING`).
+5. session IDs are nonzero and cannot replace another active session; only
+   the file object that registered a session can change or clear it, and
+   closing its last handle releases it.
 6. event reads are limited to `AC_DRIVER_MAX_BATCH_EVENTS`.
 
 Protocol changes that alter structure size or semantics require a protocol

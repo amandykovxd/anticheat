@@ -401,12 +401,62 @@ static void ac_kernel_event_path(
         escaped_capacity);
 }
 
-static void ac_log_kernel_event(
+const char *ac_kernel_registration_failure_reason(
+    DWORD error,
+    bool target_exited)
+{
+    /*
+     * The driver rejects a target that has already exited with
+     * STATUS_PROCESS_IS_TERMINATING, which Win32 reports as
+     * ERROR_ACCESS_DENIED, the same code as a session conflict. The
+     * collector holds a SYNCHRONIZE handle to the target, so it tells the
+     * two apart by whether that process has exited.
+     */
+    if (target_exited) {
+        return "target_exited";
+    }
+    switch (error) {
+        case ERROR_ACCESS_DENIED:
+            return "session_conflict";
+        case ERROR_INVALID_PARAMETER:
+            return "target_not_found";
+        default:
+            return "session_registration_rejected";
+    }
+}
+
+void ac_log_kernel_event(
     AcLogger *logger,
     const AcDriverEvent *event)
 {
     char escaped_path[AC_DRIVER_IMAGE_PATH_CHARS * 6u];
     char details[4096];
+
+    if (logger == NULL || event == NULL) {
+        return;
+    }
+
+    if (event->type == AC_DRIVER_EVENT_TARGET_CHANGED &&
+        (event->flags &
+         AC_DRIVER_EVENT_FLAG_PREVIOUS_SESSION_ABANDONED) != 0) {
+        (void)snprintf(
+            details,
+            sizeof(details),
+            "{\"driver_sequence\":%" PRIu64
+            ",\"abandoned_owner_pid\":%u,\"sessions_abandoned\":%u,"
+            "\"reason\":\"owner_handle_closed_without_clear\","
+            "\"previous_session_complete\":false,"
+            "\"possible_attack\":\"collector_termination\"}",
+            event->sequence,
+            event->parent_process_id,
+            event->reserved);
+        ac_log_event(
+            logger,
+            AC_SEVERITY_HIGH,
+            "kernel_previous_session_abandoned",
+            event->process_id,
+            details);
+    }
 
     if (event->type == AC_DRIVER_EVENT_PROCESS_HANDLE) {
         const ACCESS_MASK original_access = (ACCESS_MASK)event->image_base;

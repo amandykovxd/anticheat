@@ -1037,6 +1037,91 @@ static void test_kernel_drop_counter_is_monotonic(void)
     (void)_wremove(path);
 }
 
+static void test_kernel_previous_session_abandoned(void)
+{
+    AcDriverEvent event;
+    AcLogger logger;
+    wchar_t path[MAX_PATH];
+    volatile uint32_t abandoned_flag =
+        AC_DRIVER_EVENT_FLAG_PREVIOUS_SESSION_ABANDONED;
+
+    AC_CHECK(abandoned_flag == 0x20u);
+    if (!ac_temp_log_path(
+            path,
+            sizeof(path) / sizeof(path[0]),
+            L"ac-kernel-abandoned")) {
+        AC_CHECK(false);
+        return;
+    }
+    (void)_wremove(path);
+    if (!ac_logger_open(&logger, path, false, 0, 0)) {
+        AC_CHECK(false);
+        return;
+    }
+
+    memset(&event, 0, sizeof(event));
+    event.size = (uint32_t)sizeof(event);
+    event.protocol_version = AC_DRIVER_PROTOCOL_VERSION;
+    event.sequence = 1u;
+    event.type = AC_DRIVER_EVENT_TARGET_CHANGED;
+    event.process_id = 4242u;
+    ac_log_kernel_event(&logger, &event);
+    ac_logger_close(&logger);
+    AC_CHECK(ac_test_log_contains(
+        path,
+        "\"event\":\"kernel_target_changed\""));
+    AC_CHECK(!ac_test_log_contains(
+        path,
+        "kernel_previous_session_abandoned"));
+    (void)_wremove(path);
+
+    if (!ac_logger_open(&logger, path, false, 0, 0)) {
+        AC_CHECK(false);
+        return;
+    }
+    event.flags = AC_DRIVER_EVENT_FLAG_PREVIOUS_SESSION_ABANDONED;
+    event.parent_process_id = 1717u;
+    event.reserved = 3u;
+    ac_log_kernel_event(&logger, &event);
+    ac_logger_close(&logger);
+    AC_CHECK(ac_test_log_contains_both(
+        path,
+        "\"severity\":\"high\"",
+        "\"event\":\"kernel_previous_session_abandoned\""));
+    AC_CHECK(ac_test_log_contains_both(
+        path,
+        "\"abandoned_owner_pid\":1717",
+        "\"sessions_abandoned\":3"));
+    AC_CHECK(ac_test_log_contains(
+        path,
+        "\"possible_attack\":\"collector_termination\""));
+    AC_CHECK(ac_test_log_contains(
+        path,
+        "\"event\":\"kernel_target_changed\""));
+    (void)_wremove(path);
+}
+
+static void test_kernel_registration_failure_reason(void)
+{
+    AC_CHECK(strcmp(
+        ac_kernel_registration_failure_reason(ERROR_ACCESS_DENIED, true),
+        "target_exited") == 0);
+    AC_CHECK(strcmp(
+        ac_kernel_registration_failure_reason(ERROR_GEN_FAILURE, true),
+        "target_exited") == 0);
+    AC_CHECK(strcmp(
+        ac_kernel_registration_failure_reason(ERROR_ACCESS_DENIED, false),
+        "session_conflict") == 0);
+    AC_CHECK(strcmp(
+        ac_kernel_registration_failure_reason(
+            ERROR_INVALID_PARAMETER,
+            false),
+        "target_not_found") == 0);
+    AC_CHECK(strcmp(
+        ac_kernel_registration_failure_reason(ERROR_GEN_FAILURE, false),
+        "session_registration_rejected") == 0);
+}
+
 static void test_kernel_user_module_correlation(void)
 {
     AcKernelClient client;
@@ -1632,6 +1717,8 @@ static const AcCoreTestCase g_test_cases[] = {
     {"driver_protocol_session", test_driver_protocol_session_layout},
     {"kernel_sequence_gap", test_kernel_sequence_gap_is_detected},
     {"kernel_drop_counter", test_kernel_drop_counter_is_monotonic},
+    {"kernel_session_abandoned", test_kernel_previous_session_abandoned},
+    {"kernel_registration_reason", test_kernel_registration_failure_reason},
     {"kernel_user_correlation", test_kernel_user_module_correlation},
     {"kernel_thread_correlation", test_kernel_thread_start_correlation},
     {"attestation_current_image", test_collector_attestation_current_image},
