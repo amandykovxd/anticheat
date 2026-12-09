@@ -62,9 +62,12 @@ struct ANTICHEATTELEMETRY_API FAnticheatTelemetryConfig
 {
 	GENERATED_BODY()
 
-	/** Relative paths resolve against FPaths::ProjectDir(). */
+	/** Empty (default): the collector bundled with the plugin, at
+	 *  <Plugin>/Source/ThirdParty/AnticheatTelemetry/Win64/anticheat.exe,
+	 *  found through IPluginManager and staged by AnticheatTelemetry.Build.cs.
+	 *  Set it to override; relative paths resolve against FPaths::ProjectDir(). */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Anticheat")
-	FString CollectorPath = TEXT("Anticheat/anticheat.exe");
+	FString CollectorPath;
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Anticheat")
 	EAnticheatKernelMode KernelMode = EAnticheatKernelMode::Off;
@@ -81,8 +84,10 @@ struct ANTICHEATTELEMETRY_API FAnticheatTelemetryConfig
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Anticheat")
 	FString ShipperExecutable = TEXT("python.exe");
 
+	/** Empty (default): tools/telemetry_shipper.py next to the bundled
+	 *  collector. Otherwise relative paths resolve against FPaths::ProjectDir(). */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Anticheat")
-	FString ShipperScript = TEXT("Anticheat/tools/telemetry_shipper.py");
+	FString ShipperScript;
 
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Anticheat")
 	FString ReceiverUrl = TEXT("https://telemetry.example.com:8443");
@@ -123,6 +128,12 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Anticheat")
 	static bool IsSupported();
+
+	/** Absolute folder of the collector bundled with the plugin
+	 *  (<Plugin>/Source/ThirdParty/AnticheatTelemetry/Win64), or empty if the
+	 *  plugin cannot be found. */
+	UFUNCTION(BlueprintPure, Category = "Anticheat")
+	static FString GetBundledDirectory();
 
 	/** Collector exit codes, from src/main.c. */
 	UFUNCTION(BlueprintPure, Category = "Anticheat")

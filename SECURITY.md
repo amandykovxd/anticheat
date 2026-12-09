@@ -280,6 +280,15 @@ is pushed. It builds every package from the tag with the same jobs as
 - the packages (`anticheat-x64.zip`, `anticheat-Win32.zip`,
   `anticheat-macos.zip`, `anticheat-linux-x64.zip`,
   `AcTelemetry-unsigned-x64.zip`);
+- the engine integration packages, built by
+  `tools/package_engine_integrations.py` from the integration examples and
+  the x64 collector of the same build (`anticheat-unreal-plugin.zip`,
+  `anticheat-godot-addon.zip`, `anticheat-unity-package.zip`,
+  `anticheat-unity-package.tgz`), from the first release after v0.5.0.
+  They and `anticheat-x64.zip` / `anticheat-Win32.zip` include
+  `attestation-digest.txt`, the collector's `--version` and
+  `--print-attestation-digest` output written by CI from the packaged exe,
+  for registering the release with `--trusted-collector`;
 - `SHA256SUMS` for those packages;
 - `<file>.sigstore.json`: a Sigstore bundle per file, signed keylessly with
   the workflow's GitHub OIDC identity;

@@ -6,6 +6,7 @@
 #include "Dom/JsonObject.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
+#include "Interfaces/IPluginManager.h"
 #include "Misc/Paths.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -16,6 +17,10 @@
 
 namespace
 {
+	// Where anticheat-unreal-plugin.zip puts the collector, relative to the
+	// plugin folder. Keep in step with AnticheatTelemetry.Build.cs.
+	const TCHAR* const BundledDirectory = TEXT("Source/ThirdParty/AnticheatTelemetry/Win64");
+
 	bool IsLowerHex(const FString& Value, int32 Length)
 	{
 		if (Value.Len() != Length)
@@ -82,6 +87,17 @@ namespace
 		return FPaths::IsRelative(Path) ? FPaths::ConvertRelativePathToFull(FPaths::ProjectDir(), Path) : Path;
 	}
 
+	// An empty override means the file bundled with the plugin.
+	FString ResolveOrBundled(const FString& Override, const TCHAR* BundledFile)
+	{
+		if (!Override.IsEmpty())
+		{
+			return ResolvePath(Override);
+		}
+		const FString Directory = UAnticheatTelemetrySubsystem::GetBundledDirectory();
+		return Directory.IsEmpty() ? FString() : Directory / BundledFile;
+	}
+
 	FProcHandle Launch(const FString& Executable, const TArray<FString>& Arguments)
 	{
 		const FString WorkingDirectory = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
@@ -120,6 +136,18 @@ bool FAnticheatLaunchTicket::IsWellFormed() const
 bool UAnticheatTelemetrySubsystem::IsSupported()
 {
 	return AC_SIDECAR_SUPPORTED;
+}
+
+FString UAnticheatTelemetrySubsystem::GetBundledDirectory()
+{
+	// In a packaged game GetBaseDir() is relative to the game's Binaries
+	// folder (for example ../../../MyGame/Plugins/AnticheatTelemetry).
+	const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("AnticheatTelemetry"));
+	if (!Plugin.IsValid())
+	{
+		return FString();
+	}
+	return FPaths::ConvertRelativePathToFull(Plugin->GetBaseDir() / BundledDirectory);
 }
 
 FString UAnticheatTelemetrySubsystem::DescribeExitCode(int32 ExitCode)
@@ -204,7 +232,15 @@ bool UAnticheatTelemetrySubsystem::StartSession(
 		Arguments.Add(TEXT("--require-kernel"));
 	}
 
-	const FString CollectorPath = ResolvePath(Config.CollectorPath);
+	const FString CollectorPath = ResolveOrBundled(Config.CollectorPath, TEXT("anticheat.exe"));
+	if (CollectorPath.IsEmpty() || !FPaths::FileExists(CollectorPath))
+	{
+		UE_LOG(LogTemp, Error,
+			TEXT("[Anticheat] collector not found at '%s': install the release plugin zip or set CollectorPath"),
+			*CollectorPath);
+		SetStatus(EAnticheatTelemetryStatus::Failed);
+		return false;
+	}
 	Collector = Launch(CollectorPath, Arguments);
 	if (!Collector.IsValid())
 	{
@@ -213,11 +249,12 @@ bool UAnticheatTelemetrySubsystem::StartSession(
 		return false;
 	}
 	SetStatus(EAnticheatTelemetryStatus::Running);
+	UE_LOG(LogTemp, Display, TEXT("[Anticheat] collector started for session %s, log %s"), *SessionId, *LogPath);
 
 	if (Config.bStartShipper)
 	{
 		TArray<FString> ShipperArguments = {
-			ResolvePath(Config.ShipperScript),
+			ResolveOrBundled(Config.ShipperScript, TEXT("tools/telemetry_shipper.py")),
 			TEXT("--log"), LogPath,
 			TEXT("--spool"), Directory / TEXT("transport.sqlite3"),
 			TEXT("--endpoint"), Config.ReceiverUrl,
