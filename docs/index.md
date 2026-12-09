@@ -30,6 +30,11 @@ enforcement.
 - [Public CS2 cheat defensive analysis](public-cs2-cheat-analysis.html)
 - [Engineering project contract](project-board.html)
 
+## Posts
+
+- [All posts](blog.html)
+- [Three vulnerabilities in the reference receiver, fixed in v0.5.0](posts/2026-12-08-three-receiver-vulnerabilities.html)
+
 ## Engineering coordination
 
 - [GitHub repository](https://github.com/amandykovxd/anticheat)
