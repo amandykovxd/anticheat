@@ -35,6 +35,21 @@ updates:
       prefix: build
       include: scope
 
+  # Demo receiver image (tools/docker/receiver.Dockerfile), pinned by digest.
+  - package-ecosystem: docker
+    directory: /tools/docker
+    schedule:
+      interval: monthly
+      time: "06:00"
+      timezone: Asia/Almaty
+    open-pull-requests-limit: 1
+    labels:
+      - dependencies
+      - security
+    commit-message:
+      prefix: build
+      include: scope
+
   # Windows SDK and WDK packages that build the shipped driver
   # (driver/packages.config). They share one version and must move together.
   - package-ecosystem: nuget

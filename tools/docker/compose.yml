@@ -1,0 +1,36 @@
+services:
+  receiver:
+    build:
+      context: ../..
+      dockerfile: tools/docker/receiver.Dockerfile
+    ports:
+      - "127.0.0.1:8443:8443"
+    environment:
+      AC_RECEIVER_TOKEN: ${AC_RECEIVER_TOKEN:?Set AC_RECEIVER_TOKEN in .env (e.g. openssl rand -hex 32)}
+      AC_RECEIVER_OPERATOR_TOKEN: ${AC_RECEIVER_OPERATOR_TOKEN:?Set AC_RECEIVER_OPERATOR_TOKEN in .env (e.g. openssl rand -hex 32)}
+    volumes:
+      - receiver-data:/var/lib/anticheat
+    command:
+      - --listen
+      - 0.0.0.0
+      - --port
+      - "8443"
+      - --database
+      - /var/lib/anticheat/anchors.sqlite3
+      - --allow-insecure-http
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8443/healthz', timeout=2)",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+volumes:
+  receiver-data:

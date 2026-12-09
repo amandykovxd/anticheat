@@ -112,6 +112,52 @@ private service network. Back up the SQLite database to append-only or
 object-locked storage; local database access by itself is not an append-only
 security boundary.
 
+## Containerized demo receiver (Docker Compose)
+
+For local evaluation alongside your own game backend services, you can run the
+reference receiver in a container using `tools/docker/compose.yml` and
+`tools/docker/receiver.Dockerfile`.
+
+1. Generate two distinct 32+ character bearer tokens in `tools/docker/.env`
+   (never commit `.env` or hard-code tokens):
+
+```sh
+printf "AC_RECEIVER_TOKEN=%s\nAC_RECEIVER_OPERATOR_TOKEN=%s\n" \
+  "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > tools/docker/.env
+```
+
+2. Build and start the receiver container:
+
+```sh
+docker compose -f tools/docker/compose.yml up -d --build
+```
+
+3. Verify the receiver is healthy (`GET /healthz` returns `200`):
+
+```sh
+curl -fsS http://127.0.0.1:8443/healthz
+```
+
+4. Point `tools/telemetry_shipper.py` at the containerized receiver (for example,
+   delivering an existing demo log with `--once`):
+
+```sh
+set -a; . tools/docker/.env; set +a
+python3 tools/telemetry_shipper.py \
+  --log events.jsonl \
+  --spool transport.sqlite3 \
+  --endpoint http://127.0.0.1:8443 \
+  --collector-id five-minute-demo \
+  --allow-insecure-http \
+  --once
+```
+
+`tools/docker/compose.yml` binds `127.0.0.1:8443` and passes
+`--allow-insecure-http` for loopback evaluation only. For non-loopback or
+production deployments, mount your TLS certificate and private key into the
+container and override `command` with `--cert` and `--key` instead of
+`--allow-insecure-http`.
+
 ## Shipper deployment
 
 Start the collector with bounded local rotation, then start one shipper for the
