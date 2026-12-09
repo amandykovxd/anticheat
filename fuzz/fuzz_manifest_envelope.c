@@ -19,6 +19,13 @@
  *    and delivered exactly entry_count entries;
  *  - every delivered file name is 1..259 bytes of well-formed UTF-8 with no
  *    control character, space or path separator;
+ *  - a delivered size= is at most 2^63 - 1 and is zero when absent;
+ *  - a delivered path= is 1..259 bytes of the same alphabet plus '/', has no
+ *    empty, "." or ".." segment (so it is never absolute), and its last
+ *    segment equals the file name byte for byte;
+ *  - every parsed entry re-renders into a line that parses back to the same
+ *    entry, so the line form is canonical; the bytes after the mode byte are
+ *    also parsed as a lone entry line under the same invariants;
  *  - the callback's refusal ends verification with ENTRY_REJECTED at once;
  *  - a failed verification leaves the output envelope zeroed;
  *  - the same document is never accepted under an unrelated key.
@@ -28,6 +35,7 @@
 #include "fuzz_common.h"
 #include "manifest_envelope.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #define AC_FUZZ_NOW 1800000000ull
@@ -58,26 +66,115 @@ typedef struct AcFuzzSink {
     bool stopped;
 } AcFuzzSink;
 
-static bool ac_fuzz_entry(
-    void *user,
-    AcManifestEnvelopeEntryKind kind,
-    const uint8_t sha256[AC_SHA256_DIGEST_SIZE],
-    const char *file_name)
+static void ac_fuzz_check_name_bytes(const char *text, size_t length, bool allow_slash)
 {
-    AcFuzzSink *sink = (AcFuzzSink *)user;
-    const size_t length = strlen(file_name);
     size_t index;
 
-    AC_FUZZ_CHECK(!sink->stopped);
-    AC_FUZZ_CHECK(sha256 != NULL);
-    AC_FUZZ_CHECK(kind == AC_MANIFEST_ENVELOPE_MODULE || kind == AC_MANIFEST_ENVELOPE_DRIVER);
-    AC_FUZZ_CHECK(length >= 1u && length < AC_MANIFEST_ENVELOPE_FILE_NAME_SIZE);
     for (index = 0; index < length; ++index) {
-        const uint8_t value = (uint8_t)file_name[index];
+        const uint8_t value = (uint8_t)text[index];
         AC_FUZZ_CHECK(value > 0x20u && value != 0x7fu);
-        AC_FUZZ_CHECK(value != '/' && value != '\\' && value != ':');
+        AC_FUZZ_CHECK(value != '\\' && value != ':');
+        AC_FUZZ_CHECK(allow_slash || value != '/');
     }
-    AC_FUZZ_CHECK(ac_fuzz_valid_utf8((const uint8_t *)file_name, length));
+    AC_FUZZ_CHECK(ac_fuzz_valid_utf8((const uint8_t *)text, length));
+}
+
+/* Writes the canonical line of an entry; returns its length. */
+static size_t ac_fuzz_render_entry(
+    const AcManifestEnvelopeEntry *entry,
+    char *output,
+    size_t capacity)
+{
+    static const char hex_digits[] = "0123456789abcdef";
+    size_t length = 0;
+    size_t index;
+    int written;
+
+    memcpy(output, entry->kind == AC_MANIFEST_ENVELOPE_DRIVER ? "driver " : "module ", 7u);
+    length = 7u;
+    for (index = 0; index < AC_SHA256_DIGEST_SIZE; ++index) {
+        output[length++] = hex_digits[entry->sha256[index] >> 4];
+        output[length++] = hex_digits[entry->sha256[index] & 15u];
+    }
+    written = snprintf(output + length, capacity - length, " %s", entry->file_name);
+    AC_FUZZ_CHECK(written > 0 && (size_t)written < capacity - length);
+    length += (size_t)written;
+    if (entry->has_size) {
+        written = snprintf(
+            output + length, capacity - length, " size=%llu", (unsigned long long)entry->size);
+        AC_FUZZ_CHECK(written > 0 && (size_t)written < capacity - length);
+        length += (size_t)written;
+    }
+    if (entry->path[0] != '\0') {
+        written = snprintf(output + length, capacity - length, " path=%s", entry->path);
+        AC_FUZZ_CHECK(written > 0 && (size_t)written < capacity - length);
+        length += (size_t)written;
+    }
+    return length;
+}
+
+/*
+ * Invariants of every parsed entry: the attribute grammar holds, and the
+ * entry re-renders into a line that parses back to the same entry (the line
+ * form is canonical, as tools/manifest_tool.py requires).
+ */
+static void ac_fuzz_check_entry(const AcManifestEnvelopeEntry *entry)
+{
+    const size_t name_length = strlen(entry->file_name);
+    const size_t path_length = strlen(entry->path);
+    char line[7u + 64u + 1u + AC_MANIFEST_ENVELOPE_FILE_NAME_SIZE + 26u +
+              6u + AC_MANIFEST_ENVELOPE_PATH_SIZE];
+    AcManifestEnvelopeEntry reparsed;
+    size_t line_length;
+
+    AC_FUZZ_CHECK(entry->kind == AC_MANIFEST_ENVELOPE_MODULE ||
+                  entry->kind == AC_MANIFEST_ENVELOPE_DRIVER);
+    AC_FUZZ_CHECK(name_length >= 1u && name_length < AC_MANIFEST_ENVELOPE_FILE_NAME_SIZE);
+    ac_fuzz_check_name_bytes(entry->file_name, name_length, false);
+
+    /* size=: canonical decimal at most 2^63 - 1; zero when absent. */
+    AC_FUZZ_CHECK(entry->size <= 9223372036854775807ull);
+    AC_FUZZ_CHECK(entry->has_size || entry->size == 0u);
+
+    /* path=: relative, no empty, "." or ".." segment, ends in the file name. */
+    AC_FUZZ_CHECK(path_length < AC_MANIFEST_ENVELOPE_PATH_SIZE);
+    if (path_length != 0) {
+        const char *segment = entry->path;
+
+        ac_fuzz_check_name_bytes(entry->path, path_length, true);
+        for (;;) {
+            const char *slash = strchr(segment, '/');
+            const size_t segment_length =
+                slash == NULL ? strlen(segment) : (size_t)(slash - segment);
+
+            AC_FUZZ_CHECK(segment_length != 0);
+            AC_FUZZ_CHECK(!(segment_length == 1u && segment[0] == '.'));
+            AC_FUZZ_CHECK(!(segment_length == 2u && segment[0] == '.' && segment[1] == '.'));
+            if (slash == NULL) {
+                AC_FUZZ_CHECK(segment_length == name_length &&
+                              memcmp(segment, entry->file_name, name_length) == 0);
+                break;
+            }
+            segment = slash + 1;
+        }
+    }
+
+    line_length = ac_fuzz_render_entry(entry, line, sizeof(line));
+    AC_FUZZ_CHECK(ac_manifest_envelope_parse_entry(line, line_length, &reparsed));
+    AC_FUZZ_CHECK(reparsed.kind == entry->kind);
+    AC_FUZZ_CHECK(memcmp(reparsed.sha256, entry->sha256, sizeof(reparsed.sha256)) == 0);
+    AC_FUZZ_CHECK(strcmp(reparsed.file_name, entry->file_name) == 0);
+    AC_FUZZ_CHECK(reparsed.has_size == entry->has_size && reparsed.size == entry->size);
+    AC_FUZZ_CHECK(strcmp(reparsed.path, entry->path) == 0);
+}
+
+static bool ac_fuzz_entry(void *user, const AcManifestEnvelopeEntry *entry)
+{
+    AcFuzzSink *sink = (AcFuzzSink *)user;
+
+    AC_FUZZ_CHECK(!sink->stopped);
+    AC_FUZZ_CHECK(entry != NULL);
+    ac_fuzz_check_entry(entry);
 
     if (sink->delivered == sink->reject_at) {
         sink->stopped = true;
@@ -171,6 +268,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         AC_FUZZ_CHECK(memcmp(key.public_key, g_expected_public_key, 32u) == 0);
         ac_manifest_envelope_key_id(key.public_key, key_id);
         initialized = true;
+    }
+
+    /* The entry grammar on its own: any accepted line obeys the invariants. */
+    {
+        AcManifestEnvelopeEntry entry;
+
+        if (ac_manifest_envelope_parse_entry((const char *)data + 1, size - 1u, &entry)) {
+            ac_fuzz_check_entry(&entry);
+        } else {
+            AC_FUZZ_CHECK(entry.file_name[0] == '\0' && !entry.has_size &&
+                          entry.path[0] == '\0');
+        }
     }
 
     signed_mode = (data[0] & 1u) != 0;

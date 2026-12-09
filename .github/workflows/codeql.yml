@@ -16,7 +16,7 @@ jobs:
   analyze:
     name: CodeQL (C/C++)
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: read
@@ -41,7 +41,101 @@ jobs:
       - name: Run collector tests
         run: ctest --test-dir build-codeql -C Release --output-on-failure
 
+      # CMake does not build the kernel driver, so build it with MSBuild as
+      # well for CodeQL to trace the compile of driver/src/driver.c. A cache
+      # is fine here: nothing this job builds is shipped.
+      - name: Cache WDK NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: driver/packages
+          key: wdk-nuget-${{ runner.os }}-${{ hashFiles('driver/packages.config') }}
+
+      - name: Restore WDK NuGet packages
+        shell: pwsh
+        run: |
+          nuget restore driver\packages.config -PackagesDirectory driver\packages
+          if ($LASTEXITCODE -ne 0) {
+            throw "nuget restore exited with $LASTEXITCODE"
+          }
+
+      # /nodeReuse:false keeps the compile inside MSBuild processes started
+      # under the CodeQL tracer, not in a node left over from an earlier build.
+      - name: Build kernel driver
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} `
+            'Microsoft Visual Studio\Installer\vswhere.exe'
+          $msbuild = & $vswhere -latest -products * `
+            -requires Microsoft.Component.MSBuild `
+            -find 'MSBuild\**\Bin\MSBuild.exe' |
+            Select-Object -First 1
+          if (-not $msbuild) {
+            throw 'MSBuild was not found'
+          }
+          & $msbuild 'driver\AcTelemetry.vcxproj' `
+            /nodeReuse:false `
+            /p:Configuration=Release `
+            /p:Platform=x64 `
+            /p:SignMode=Off `
+            "/p:OutDir=$(Join-Path $PWD 'out\codeql-driver')\"
+          if ($LASTEXITCODE -ne 0) {
+            throw "driver build exited with $LASTEXITCODE"
+          }
+
       - name: Analyze
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:c-cpp
+          output: codeql-results
+
+      # Fails if the database does not contain the driver source or CodeQL
+      # did not extract it, so that a change to the driver build cannot
+      # silently drop it from the analysis.
+      - name: Verify that the kernel driver was analyzed
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $databases = Join-Path $env:RUNNER_TEMP 'codeql_databases'
+          $archive = Get-ChildItem $databases -Filter 'src.zip' -File -Recurse |
+            Select-Object -First 1
+          if (-not $archive) {
+            Get-ChildItem $databases -Depth 2 | Format-Table FullName
+            throw "No CodeQL source archive was found under $databases"
+          }
+          $zip = [IO.Compression.ZipFile]::OpenRead($archive.FullName)
+          try {
+            $entries = @($zip.Entries | ForEach-Object { $_.FullName })
+          } finally {
+            $zip.Dispose()
+          }
+          $driver = $entries | Where-Object { $_ -match '(^|/)driver/src/driver\.c$' }
+          if (-not $driver) {
+            throw "driver/src/driver.c is not in the CodeQL source archive ($($entries.Count) files)"
+          }
+          Write-Output "CodeQL source archive $($archive.FullName): $($entries.Count) files, including $driver"
+
+          $sarif = Get-ChildItem codeql-results -Filter '*.sarif' -File |
+            Select-Object -First 1
+          if (-not $sarif) {
+            throw 'The analyze step wrote no SARIF file to codeql-results'
+          }
+          $log = Get-Content -Raw $sarif.FullName | ConvertFrom-Json
+          $extracted = @(
+            $log.runs.invocations.toolExecutionNotifications |
+              Where-Object { $_.descriptor.id -eq 'cpp/diagnostics/successfully-extracted-files' } |
+              ForEach-Object { $_.locations.physicalLocation.artifactLocation.uri }
+          )
+          Write-Output "Successfully extracted source files reported in $($sarif.Name): $($extracted.Count)"
+          $extracted |
+            Where-Object { $_ -like 'driver/*' -and $_ -notlike 'driver/packages/*' } |
+            ForEach-Object { Write-Output "  $_" }
+          if ($extracted -notcontains 'driver/src/driver.c') {
+            throw 'CodeQL did not report driver/src/driver.c as successfully extracted'
+          }
+          $results = @($log.runs.results | Where-Object {
+            $_.locations.physicalLocation.artifactLocation.uri -like 'driver/*'
+          })
+          Write-Output "CodeQL results in driver/: $($results.Count)"
+          $results | ForEach-Object {
+            Write-Output "  $($_.ruleId) $($_.locations[0].physicalLocation.artifactLocation.uri):$($_.locations[0].physicalLocation.region.startLine)"
+          }

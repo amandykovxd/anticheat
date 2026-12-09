@@ -419,7 +419,8 @@ void ac_threat_sensor_report_driver_snapshot(
     AcThreatSensor *sensor,
     AcLogger *logger,
     DWORD target_pid,
-    const AcManifest *manifest);
+    const AcManifest *manifest,
+    const wchar_t *application_root);
 void ac_threat_sensor_report_input_posture(
     AcThreatSensor *sensor,
     AcLogger *logger,
@@ -466,6 +467,25 @@ void ac_verify_module_integrity(
     const AcTarget *target,
     uint64_t scan_id,
     AcScanStats *stats);
+
+/* Room for the expected_size / expected_path members of a manifest violation. */
+#define AC_MANIFEST_CONSTRAINT_JSON_SIZE (AC_MANIFEST_ENVELOPE_PATH_SIZE * 6u + 96u)
+
+/*
+ * `high` for a file that is not listed or whose size or SHA-256 differs;
+ * `medium` for an authentic file loaded from an unexpected directory.
+ */
+AcSeverity ac_manifest_violation_severity(AcManifestMatch match);
+/*
+ * Writes `"expected_size":<n>,` for a size mismatch or
+ * `"expected_path":"<rel>",` (with '/' separators) for a path mismatch, and
+ * an empty string otherwise. Each member ends with a comma.
+ */
+void ac_manifest_constraint_json(
+    const AcManifestEntry *entry,
+    AcManifestMatch match,
+    char *output,
+    size_t output_capacity);
 
 bool ac_hash_file(const wchar_t *path, char hex_out[AC_SHA256_HEX_SIZE], uint64_t *size_out);
 bool ac_wide_to_utf8(const wchar_t *input, char *output, size_t output_capacity);

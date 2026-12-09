@@ -212,14 +212,14 @@ are additionally tested with AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ### Automated test inventory
 
-Windows builds register 86 independent CTest cases: 36 portable algorithms,
-42 Windows collector/core behaviors, 3 CLI contracts, and the transport,
+Windows builds register 90 independent CTest cases: 38 portable algorithms,
+44 Windows collector/core behaviors, 3 CLI contracts, and the transport,
 manifest-signing, log-verifier, watchdog, and engine-integration suites.
-macOS builds register 48 cases: 36 portable cases, 3 CLI contracts, one live
+macOS builds register 50 cases: 38 portable cases, 3 CLI contracts, one live
 self-scan, one suspicious-region integration test, one log-rotation
 integration test, the end-to-end demo, and the transport, manifest-signing,
 log-verifier, watchdog, and engine-integration suites.
-Linux builds register 47 cases: 36 portable cases, 3 Linux collector
+Linux builds register 49 cases: 38 portable cases, 3 Linux collector
 contracts, one suspicious-mapping test, one process-audit test, the end-to-end
 demo, and the transport, manifest-signing, log-verifier, watchdog, and
 engine-integration suites.
@@ -251,7 +251,7 @@ ctest --preset windows-x64-release -R "^core\.least_privilege_process_access$"
 The available labels include `portable`, `core`, `cli`, `windows`, `macos`,
 `linux`, `transport`, `manifest`, `operations`, `integration`, and
 `integrations`. The Windows CI matrix rejects a configuration that does not
-expose exactly 83 independent CTest entries.
+expose exactly 90 independent CTest entries.
 
 ## Build and run on macOS
 
@@ -564,6 +564,53 @@ driver <64-hex-sha256> AcTelemetry.sys
 signature ed25519 <16-hex-key-id> <128-hex-signature>
 ```
 
+An entry may also pin the exact file size and the file's location, so an
+authentic file loaded from another directory or a same-named file of another
+size is reported:
+
+```text
+module <64-hex-sha256> game.exe size=1048576 path=game.exe
+module <64-hex-sha256> client.dll size=4096 path=bin/x64/client.dll
+```
+
+The entry grammar is
+
+```text
+entry  = kind SP sha256 SP name [SP "size=" size] [SP "path=" path] LF
+kind   = "module" / "driver"
+sha256 = 64 lowercase hex digits
+size   = canonical decimal, 0 to 2^63-1 (no sign, no leading zero)
+path   = segment *("/" segment), at most 259 bytes; the last segment equals name
+name, segment = 1 to 259 bytes of UTF-8 without bytes 0x00-0x20 or 0x7f,
+         "/", "\" or ":"; a segment is not "." or ".."
+```
+
+- Both attributes are optional, appear at most once, and in this order. Any
+  other token after the name, including an unknown attribute, makes the
+  manifest `malformed` (fail closed). Attribute names are lowercase.
+- `path=` is relative to the application directory: the directory that
+  contains the target's main executable. `/` is the only separator. Absolute,
+  drive-relative, UNC, and `..` paths cannot be written. The collector
+  compares the full loaded path with `<application directory>\<path>`
+  case-insensitively, as Windows does; the manifest bytes are signed as
+  written. A driver entry with `path=` therefore requires the driver to be
+  loaded from inside the application directory; omit `path=` for system
+  drivers.
+- One entry per kind and file name (case-insensitive) remains the rule.
+- A manifest without attributes is unchanged byte for byte, and a collector
+  built before this format accepts only such manifests.
+- `tools/manifest_tool.py` and `src/manifest_envelope.c` accept and produce
+  identical bytes; `tests/fixtures/manifest_entry_cases.txt` is run through
+  both.
+
+`manifest_tool.py sign --root <application-dir>` adds `path=` to every entry
+whose file name occurs exactly once under that directory, after checking the
+file's SHA-256; add `--with-size` for `size=`. Entries not found are listed as
+`unresolved` in the command output and signed unconstrained; an ambiguous
+name, a stale digest, or a value that contradicts one already in the entries
+file is an `entry_resolution` error. The entries file may carry the same
+attributes directly.
+
 The collector verifies the signature before interpreting the body, then
 enforces the validity window and the `--manifest-min-sequence` rollback floor.
 Rotate keys by supplying the outgoing and incoming public keys with repeated
@@ -824,6 +871,7 @@ tests/
   test_portable.c                 portable unit tests
   test_transport.py               remote anchoring and spool tests
   test_manifest_tool.py           manifest signing format and CLI tests
+  fixtures/manifest_entry_cases.txt  entry grammar cases shared by C and Python
   test_watchdog.py                watchdog identity, restart, and terminal-state tests
   test_verify_log.py              log-chain verifier robustness tests
   test_linux_suspicious_fixture.py Linux suspicious-mapping integration test
