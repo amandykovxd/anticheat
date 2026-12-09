@@ -1,0 +1,14 @@
+{
+  "name": "io.github.amandykovxd.anticheat-telemetry",
+  "version": "0.1.0",
+  "displayName": "Anticheat Telemetry (example)",
+  "description": "Example, not a production SDK: starts the anticheat.exe telemetry collector as a sidecar for the running Windows standalone player, passes the launch ticket from your game backend, and reports the sidecar's status to the game. No-op on other platforms and in the editor.",
+  "unity": "2021.3",
+  "license": "MIT",
+  "keywords": ["anticheat", "telemetry", "integrity"],
+  "author": {
+    "name": "Anticheat Telemetry contributors",
+    "url": "https://github.com/amandykovxd/anticheat"
+  },
+  "documentationUrl": "https://github.com/amandykovxd/anticheat/tree/main/integrations/unity"
+}
