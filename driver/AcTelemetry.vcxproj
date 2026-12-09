@@ -15,6 +15,11 @@
     <Keyword>Win32Proj</Keyword>
     <RootNamespace>AcTelemetry</RootNamespace>
     <WindowsTargetPlatformVersion>$(LatestTargetPlatformVersion)</WindowsTargetPlatformVersion>
+    <!-- The WDK NuGet package ships the PREfast driver plugins
+         (WindowsPrefast.dll, drivers.dll) only for 64-bit hosts, so code
+         analysis must run the x64-hosted compiler; the x86-hosted one fails
+         with C1250. -->
+    <PreferredToolArchitecture Condition="'$(RunCodeAnalysis)' == 'true'">x64</PreferredToolArchitecture>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
@@ -34,6 +39,14 @@
     <SignMode>Off</SignMode>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <!-- Code Analysis for Drivers (msbuild /p:RunCodeAnalysis=true) uses the
+       strictest WDK rule set: the "must fix" rules required for some driver
+       submissions, which include the recommended driver and native rules.
+       Without this, the WDK falls back to DriverMinimumRules when it cannot
+       find Visual Studio in the registry, as on a build agent. -->
+  <PropertyGroup>
+    <CodeAnalysisRuleSet>$(WDKContentRoot)CodeAnalysis\DriverMustFixRules.ruleset</CodeAnalysisRuleSet>
+  </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
       <AdditionalIncludeDirectories>$(ProjectDir)..\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
