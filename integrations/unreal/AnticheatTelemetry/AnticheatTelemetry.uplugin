@@ -1,0 +1,22 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1.0",
+	"FriendlyName": "Anticheat Telemetry (example)",
+	"Description": "Example, not a production SDK: starts the anticheat.exe telemetry collector as a sidecar for a packaged Windows game and reports its status. No-op on other platforms and in editor builds.",
+	"Category": "Other",
+	"CreatedBy": "Anticheat Telemetry contributors",
+	"CreatedByURL": "https://github.com/amandykovxd/anticheat",
+	"DocsURL": "https://github.com/amandykovxd/anticheat/tree/main/integrations/unreal",
+	"CanContainContent": false,
+	"IsBetaVersion": false,
+	"IsExperimentalVersion": true,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "AnticheatTelemetry",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	]
+}
