@@ -17,6 +17,7 @@ enforcement.
 
 - [System architecture](wiki/Architecture.html)
 - [Integrator sequence](wiki/Integration.html)
+- [Game engine integration examples (Unity, Godot, Unreal, backend)](https://github.com/amandykovxd/anticheat/tree/main/integrations)
 - [Kernel driver development](wiki/Kernel-Driver-Development.html)
 - [Event pipeline](wiki/Event-Pipeline.html)
 - [Security operations](wiki/Security-Operations.html)

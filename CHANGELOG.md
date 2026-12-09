@@ -20,6 +20,16 @@ that made the change.
 
 ### Added
 
+- **Game engine integration examples** in `integrations/`: a one-page
+  integration model with a sequence diagram, a reference game backend that
+  reserves a session with the receiver (`POST /v1/attestations/challenges`,
+  endpoint token) and reads its state and decisions (operator token), and
+  Unity, Godot 4 and Unreal Engine 5 examples that start `anticheat.exe` as a
+  sidecar for the running Windows game. They are examples, not a production
+  SDK. `tests/test_integrations.py` (CTest `integrations.engine_examples`)
+  checks every flag and route they use against `src/main.c`, the tools and the
+  receiver, and runs the backend against a live receiver
+  ([#72](https://github.com/amandykovxd/anticheat/pull/72)).
 - **Signed releases with build provenance.** The new `release` workflow builds
   the packages from a `v*` tag and attaches `SHA256SUMS`, a Sigstore bundle
   per file and SLSA provenance (`multiple.intoto.jsonl`); new releases start
