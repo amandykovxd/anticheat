@@ -17,6 +17,7 @@ enforcement.
 
 - [System architecture](wiki/Architecture.html)
 - [Integrator sequence](wiki/Integration.html)
+- [Game engine integration examples (Unity, Godot, Unreal, backend)](https://github.com/amandykovxd/anticheat/tree/main/integrations)
 - [Kernel driver development](wiki/Kernel-Driver-Development.html)
 - [Event pipeline](wiki/Event-Pipeline.html)
 - [Security operations](wiki/Security-Operations.html)
@@ -29,6 +30,11 @@ enforcement.
 - [DragonBurn defensive analysis](dragonburn-threat-analysis.html)
 - [Public CS2 cheat defensive analysis](public-cs2-cheat-analysis.html)
 - [Engineering project contract](project-board.html)
+
+## Posts
+
+- [All posts](blog.html)
+- [Three vulnerabilities in the reference receiver, fixed in v0.5.0](posts/2026-12-08-three-receiver-vulnerabilities.html)
 
 ## Engineering coordination
 

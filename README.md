@@ -80,6 +80,21 @@ Summary
 On Linux the finding is `linux_suspicious_executable_mapping`. The demo is
 also registered as a CTest case (label `demo`), so `ctest -L demo` runs it.
 
+## Integrate with your game
+
+[`integrations/`](integrations/) explains the integration model in one page
+(launcher or in-game sidecar, what runs where, and why every decision is made
+on your servers) and has small, MIT-licensed examples, not a production SDK:
+
+- [`integrations/backend`](integrations/backend/): your game server reserves a
+  telemetry session with the receiver and hands it to the client (Python,
+  stdlib only; tested in CI against the real receiver);
+- [Unity](integrations/unity/) (UPM package),
+  [Godot 4](integrations/godot/) (addon) and
+  [Unreal Engine 5](integrations/unreal/) (runtime plugin): start
+  `anticheat.exe` as a sidecar for the running Windows game with that session
+  and report its status to the game.
+
 ## System architecture
 
 ```text
@@ -189,22 +204,26 @@ are additionally tested with AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ### Automated test inventory
 
-Windows builds register 82 independent CTest cases: 36 portable algorithms,
+Windows builds register 83 independent CTest cases: 36 portable algorithms,
 39 Windows collector/core behaviors, 3 CLI contracts, and the transport,
-manifest-signing, log-verifier, and watchdog suites.
-macOS builds register 47 cases: 36 portable cases, 3 CLI contracts, one live
+manifest-signing, log-verifier, watchdog, and engine-integration suites.
+macOS builds register 48 cases: 36 portable cases, 3 CLI contracts, one live
 self-scan, one suspicious-region integration test, one log-rotation
 integration test, the end-to-end demo, and the transport, manifest-signing,
-log-verifier, and watchdog suites.
-Linux builds register 46 cases: 36 portable cases, 3 Linux collector
+log-verifier, watchdog, and engine-integration suites.
+Linux builds register 47 cases: 36 portable cases, 3 Linux collector
 contracts, one suspicious-mapping test, one process-audit test, the end-to-end
-demo, and the transport, manifest-signing, log-verifier, and watchdog suites.
+demo, and the transport, manifest-signing, log-verifier, watchdog, and
+engine-integration suites.
 The transport CTest entry contains
 81 protocol, attestation, manifest-ledger, correlation, persistence,
 file-identity, tamper, authentication, rotation, and backpressure
 tests. The watchdog entry contains 14 process identity, restart, terminal-state,
 and failure-recovery tests. The log-verifier entry contains 7 malformed-record
-and chain-digest tests for `tools/verify_log.py`.
+and chain-digest tests for `tools/verify_log.py`. The engine-integration entry
+checks the flags and routes used in `integrations/` against `src/main.c`, the
+tools and the receiver, and runs the example game backend against a live
+receiver.
 
 List the registered cases without executing them:
 
@@ -220,9 +239,9 @@ ctest --preset windows-x64-release -R "^core\.least_privilege_process_access$"
 ```
 
 The available labels include `portable`, `core`, `cli`, `windows`, `macos`,
-`linux`, `transport`, `manifest`, `operations`, and `integration`. The Windows
-CI matrix rejects a configuration that does not expose exactly 76 independent
-CTest entries.
+`linux`, `transport`, `manifest`, `operations`, `integration`, and
+`integrations`. The Windows CI matrix rejects a configuration that does not
+expose exactly 83 independent CTest entries.
 
 ## Build and run on macOS
 
@@ -260,6 +279,11 @@ python3 tools/verify_log.py events.jsonl.2 events.jsonl.1 events.jsonl
 A record whose details do not fit is written as a placeholder with
 `"details":{"dropped":true,"reason":"details_too_large"}` so the sequence has
 no gap. `agent_stopped` reports `log_write_failures` and `log_truncated_lines`.
+When the active file cannot be moved aside, for example because a reader holds
+it open on Windows without delete sharing, every collector keeps appending to
+it instead of truncating it and retries after another `max_bytes`; the Windows
+collector also records `log_rotation_failed` and reports
+`log_rotation_failures` in `agent_stopped`.
 
 For an LLDB build with debug symbols:
 

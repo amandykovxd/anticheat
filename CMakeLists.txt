@@ -130,6 +130,21 @@ if(BUILD_TESTING)
                     "PYTHONDONTWRITEBYTECODE=1;PYTHONWARNINGS=error::ResourceWarning"
         )
         add_test(
+            NAME integrations.engine_examples
+            COMMAND
+                ${Python3_EXECUTABLE}
+                -m unittest -v tests/test_integrations.py
+        )
+        set_tests_properties(
+            integrations.engine_examples
+            PROPERTIES
+                LABELS "integrations;integration"
+                TIMEOUT 60
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                ENVIRONMENT
+                    "PYTHONDONTWRITEBYTECODE=1;PYTHONWARNINGS=error::ResourceWarning"
+        )
+        add_test(
             NAME operations.watchdog
             COMMAND
                 ${Python3_EXECUTABLE}
@@ -403,6 +418,7 @@ if(BUILD_TESTING)
         wide_to_utf8
         log_chain
         log_rotation
+        log_rotation_rename_failure
         policy_defaults
         least_privilege_process_access
         self_scan
