@@ -271,7 +271,10 @@ jobs:
 
   macos:
     name: macos user-mode collector
-    runs-on: macos-latest
+    # Pinned rather than macos-latest: on 2026-12-09 macos-latest moved to the
+    # macos-26 image and jobs repeatedly waited 15 minutes without being
+    # assigned a runner. Move forward deliberately once that image is stable.
+    runs-on: macos-15
     timeout-minutes: 20
 
     steps:
