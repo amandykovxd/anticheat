@@ -212,8 +212,8 @@ are additionally tested with AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ### Automated test inventory
 
-Windows builds register 84 independent CTest cases: 36 portable algorithms,
-40 Windows collector/core behaviors, 3 CLI contracts, and the transport,
+Windows builds register 86 independent CTest cases: 36 portable algorithms,
+42 Windows collector/core behaviors, 3 CLI contracts, and the transport,
 manifest-signing, log-verifier, watchdog, and engine-integration suites.
 macOS builds register 48 cases: 36 portable cases, 3 CLI contracts, one live
 self-scan, one suspicious-region integration test, one log-rotation
@@ -718,6 +718,8 @@ Kernel-originated records contain the driver's independent sequence number and
 - `kernel_thread_created`;
 - `kernel_thread_exited`;
 - `kernel_thread_start_unlinked`;
+- `kernel_thread_start_unavailable`;
+- `kernel_thread_start_tid_reused`;
 - `kernel_thread_scan_correlation`;
 - `kernel_event_queue_saturated`;
 - `kernel_event_queue_overflow`;

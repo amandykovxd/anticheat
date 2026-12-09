@@ -377,8 +377,16 @@ The callback does not map, read, or modify user memory.
 Registered with `PsSetCreateThreadNotifyRoutine`. It emits target thread IDs
 and the callback-context PID. The kernel callback does not query user memory.
 The collector resolves `ThreadQuerySetWin32StartAddress` and correlates the
-result with its next module range snapshot. A short-lived thread can exit
-before that query; this is reported as unavailable coverage.
+result with its next module range snapshot. The query runs when the queue is
+drained, so the thread ID can be stale by then. The collector uses the start
+address only when the opened thread belongs to the target and was created
+within one second of the event's `timestamp_100ns`; otherwise it reports
+`kernel_thread_start_tid_reused`. A thread that exited before the query is
+reported as `kernel_thread_start_unavailable` with `reason`
+`thread_exited_before_query`. See
+[thread lifecycle and correlation](event-schema.md#thread-lifecycle-and-correlation).
+The event does not carry the start address; capturing it in the callback
+would change `AcDriverEvent` and require a protocol version bump.
 
 ### Process-handle callback
 

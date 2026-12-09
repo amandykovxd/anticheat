@@ -33,6 +33,13 @@
 #define AC_KERNEL_MAX_IMAGE_OBSERVATIONS 256u
 #define AC_KERNEL_MAX_THREAD_OBSERVATIONS 256u
 #define AC_KERNEL_MAX_MISMATCH_EVENTS 32u
+/*
+ * Largest distance between the driver's thread-creation timestamp and the
+ * creation time of the thread the ID resolves to (one second, in 100 ns
+ * units). Both are read from the system clock during thread creation; the
+ * callback timestamp can lag by one clock tick.
+ */
+#define AC_KERNEL_THREAD_CREATE_TOLERANCE_100NS UINT64_C(10000000)
 #define AC_THREAT_DEDUP_CAPACITY 256u
 #define AC_MAX_DISPATCH_WATCHES 64u
 #define AC_MAX_VTABLE_ENTRIES 64u
@@ -294,11 +301,25 @@ typedef struct AcKernelImageObservation {
     uint64_t image_size;
 } AcKernelImageObservation;
 
+/*
+ * How the collector resolved the start address of a thread the driver
+ * reported. Zero is RESOLVED so a zeroed observation keeps its old meaning.
+ */
+typedef enum AcThreadStartStatus {
+    AC_THREAD_START_RESOLVED = 0,
+    AC_THREAD_START_THREAD_EXITED = 1,
+    AC_THREAD_START_ACCESS_DENIED = 2,
+    AC_THREAD_START_QUERY_FAILED = 3,
+    AC_THREAD_START_TID_REUSED = 4
+} AcThreadStartStatus;
+
 typedef struct AcKernelThreadObservation {
     uint64_t sequence;
     uint64_t start_address;
     uint32_t thread_id;
     uint32_t creator_pid;
+    uint32_t start_status;
+    uint32_t observed_owner_pid;
 } AcKernelThreadObservation;
 
 typedef struct AcKernelClient {
@@ -484,6 +505,26 @@ void ac_kernel_client_correlate_scan(
     const AcRangeIndex *module_ranges,
     uint64_t *mismatches_out);
 void ac_log_kernel_event(AcLogger *logger, const AcDriverEvent *event);
+const char *ac_kernel_thread_start_reason(AcThreadStartStatus status);
+/*
+ * Classifies a thread handle opened for thread_id (NULL when OpenThread
+ * failed with open_error) against the target and the driver's creation
+ * timestamp (0 skips the time check). Separate from the OpenThread call so
+ * tests can pass a handle to a thread of another process.
+ */
+AcThreadStartStatus ac_kernel_classify_thread_start(
+    HANDLE thread,
+    DWORD open_error,
+    DWORD target_pid,
+    uint64_t created_100ns,
+    uint64_t *start_address_out,
+    DWORD *owner_pid_out);
+AcThreadStartStatus ac_kernel_resolve_thread_start(
+    DWORD thread_id,
+    DWORD target_pid,
+    uint64_t created_100ns,
+    uint64_t *start_address_out,
+    DWORD *owner_pid_out);
 const char *ac_kernel_registration_failure_reason(
     DWORD error,
     bool target_exited);

@@ -7,6 +7,24 @@ that made the change.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A reused thread ID no longer produces a false
+  `kernel_thread_start_unlinked`.** The collector resolves a thread's start
+  address when it drains the driver queue, which can be a poll interval after
+  the thread was created. It now uses the address only when the opened thread
+  belongs to the target and was created within one second of the driver's
+  timestamp; otherwise it reports `kernel_thread_start_tid_reused` (`info`).
+  A thread that exited before the query is reported as
+  `kernel_thread_start_unavailable` at `info` with `reason`
+  `thread_exited_before_query`, instead of `low` with
+  `thread_start_outside_loader_modules`; a thread that cannot be opened
+  (`thread_query_access_denied`, `thread_query_failed`) stays `low`.
+  `kernel_thread_scan_correlation` adds `starts_outside_loader_modules`,
+  `threads_exited_before_query` and `thread_ids_reused`. The driver and the
+  IOCTL protocol are unchanged
+  ([#47](https://github.com/amandykovxd/anticheat/issues/47)).
+
 ## [0.6.0] - 2026-12-09
 
 ### Changed
