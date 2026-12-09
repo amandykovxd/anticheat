@@ -2068,6 +2068,318 @@ static void test_kernel_thread_start_correlation(void)
     (void)_wremove(path);
 }
 
+static DWORD WINAPI ac_test_thread_exits_immediately(LPVOID parameter)
+{
+    (void)parameter;
+    return 0;
+}
+
+static uint64_t ac_test_thread_creation_time(HANDLE thread)
+{
+    FILETIME creation;
+    FILETIME exit_time;
+    FILETIME kernel_time;
+    FILETIME user_time;
+
+    if (!GetThreadTimes(
+            thread,
+            &creation,
+            &exit_time,
+            &kernel_time,
+            &user_time)) {
+        return 0;
+    }
+    return ((uint64_t)creation.dwHighDateTime << 32) |
+        (uint64_t)creation.dwLowDateTime;
+}
+
+/*
+ * Logs one thread observation through the scan correlation, against a
+ * module range that contains its start address, and returns the log path.
+ */
+static bool ac_test_correlate_thread_observation(
+    const AcKernelThreadObservation *observation,
+    const wchar_t *stem,
+    wchar_t *path,
+    size_t path_capacity)
+{
+    AcKernelClient *client;
+    AcLogger logger;
+    AcRangeIndex ranges;
+    uint64_t mismatches = 0;
+    bool result = false;
+
+    if (!ac_temp_log_path(path, path_capacity, stem)) {
+        return false;
+    }
+    (void)_wremove(path);
+    client = (AcKernelClient *)malloc(sizeof(*client));
+    if (client == NULL) {
+        return false;
+    }
+    ac_kernel_client_init(client);
+    client->thread_observations[0] = *observation;
+    client->thread_observation_count = 1u;
+    ac_range_index_init(&ranges);
+    if (ac_range_index_add(&ranges, 0x9000u, 0x1000u)) {
+        ac_range_index_finalize(&ranges);
+        if (ac_logger_open(&logger, path, false, 0, 0)) {
+            ac_kernel_client_correlate_scan(
+                client,
+                &logger,
+                GetCurrentProcessId(),
+                9u,
+                &ranges,
+                &mismatches);
+            ac_logger_close(&logger);
+            result = client->thread_observation_count == 0u &&
+                !client->telemetry_complete &&
+                mismatches == 0u;
+        }
+    }
+    ac_range_index_free(&ranges);
+    free(client);
+    return result;
+}
+
+static void test_kernel_thread_exited_before_query(void)
+{
+    AcKernelThreadObservation observation;
+    AcThreadStartStatus status = AC_THREAD_START_TID_REUSED;
+    wchar_t path[MAX_PATH];
+    uint64_t start_address = 1u;
+    DWORD owner_pid = 1u;
+    DWORD thread_id = 0;
+    unsigned int attempt;
+    unsigned int poll;
+
+    AC_CHECK(strcmp(
+        ac_kernel_thread_start_reason(AC_THREAD_START_ACCESS_DENIED),
+        "thread_query_access_denied") == 0);
+    AC_CHECK(ac_kernel_classify_thread_start(
+        NULL,
+        ERROR_ACCESS_DENIED,
+        GetCurrentProcessId(),
+        0,
+        &start_address,
+        &owner_pid) == AC_THREAD_START_ACCESS_DENIED);
+    AC_CHECK(ac_kernel_classify_thread_start(
+        NULL,
+        ERROR_INVALID_PARAMETER,
+        GetCurrentProcessId(),
+        0,
+        &start_address,
+        &owner_pid) == AC_THREAD_START_THREAD_EXITED);
+    AC_CHECK(start_address == 0u && owner_pid == 0u);
+
+    /*
+     * A real thread that returns at once, whose last handle is closed
+     * before the collector looks it up. Another thread can take the ID in
+     * between; that is the reuse case, so try again with a new thread.
+     */
+    for (attempt = 0; attempt < 8u; ++attempt) {
+        HANDLE thread = CreateThread(
+            NULL,
+            0,
+            ac_test_thread_exits_immediately,
+            NULL,
+            0,
+            &thread_id);
+        uint64_t created;
+
+        if (thread == NULL) {
+            AC_CHECK(false);
+            return;
+        }
+        AC_CHECK(WaitForSingleObject(thread, 10000u) == WAIT_OBJECT_0);
+        created = ac_test_thread_creation_time(thread);
+        AC_CHECK(created != 0u);
+        CloseHandle(thread);
+
+        /*
+         * The thread object, and with it the ID, goes away once the last
+         * reference to the exited thread is released; until then the
+         * collector correctly reads the real start address.
+         */
+        for (poll = 0; poll < 250u; ++poll) {
+            status = ac_kernel_resolve_thread_start(
+                thread_id,
+                GetCurrentProcessId(),
+                created,
+                &start_address,
+                &owner_pid);
+            if (status != AC_THREAD_START_RESOLVED) {
+                break;
+            }
+            Sleep(20u);
+        }
+        if (status != AC_THREAD_START_TID_REUSED) {
+            break;
+        }
+    }
+    AC_CHECK(status == AC_THREAD_START_THREAD_EXITED);
+    AC_CHECK(start_address == 0u);
+
+    memset(&observation, 0, sizeof(observation));
+    observation.sequence = 3u;
+    observation.thread_id = (uint32_t)thread_id;
+    observation.creator_pid = (uint32_t)GetCurrentProcessId();
+    observation.start_status = (uint32_t)status;
+    if (!ac_test_correlate_thread_observation(
+            &observation,
+            L"ac-thread-exited",
+            path,
+            sizeof(path) / sizeof(path[0]))) {
+        AC_CHECK(false);
+        return;
+    }
+    AC_CHECK(ac_test_log_contains_both(
+        path,
+        "\"severity\":\"info\"",
+        "\"event\":\"kernel_thread_start_unavailable\""));
+    AC_CHECK(ac_test_log_contains_both(
+        path,
+        "\"event\":\"kernel_thread_start_unavailable\"",
+        "\"reason\":\"thread_exited_before_query\""));
+    AC_CHECK(ac_test_log_contains_both(
+        path,
+        "\"event\":\"kernel_thread_scan_correlation\"",
+        "\"threads_exited_before_query\":1"));
+    AC_CHECK(!ac_test_log_contains(path, "kernel_thread_start_unlinked"));
+    (void)_wremove(path);
+}
+
+static void test_kernel_thread_id_reused(void)
+{
+    AcKernelThreadObservation observation;
+    STARTUPINFOW startup;
+    PROCESS_INFORMATION child;
+    wchar_t command[MAX_PATH + 16u];
+    wchar_t path[MAX_PATH];
+    HANDLE self;
+    uint64_t created;
+    uint64_t start_address = 0;
+    DWORD owner_pid = 0;
+    UINT directory_length;
+
+    /* The thread ID names a live thread of the target: resolved. */
+    self = OpenThread(
+        THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION,
+        FALSE,
+        GetCurrentThreadId());
+    if (self == NULL) {
+        AC_CHECK(false);
+        return;
+    }
+    created = ac_test_thread_creation_time(self);
+    AC_CHECK(created != 0u);
+    AC_CHECK(ac_kernel_classify_thread_start(
+        self,
+        ERROR_SUCCESS,
+        GetCurrentProcessId(),
+        created,
+        &start_address,
+        &owner_pid) == AC_THREAD_START_RESOLVED);
+    AC_CHECK(start_address != 0u);
+    AC_CHECK(owner_pid == GetCurrentProcessId());
+
+    /* Same process, but created long after the driver saw the ID. */
+    AC_CHECK(ac_kernel_classify_thread_start(
+        self,
+        ERROR_SUCCESS,
+        GetCurrentProcessId(),
+        created - 4u * AC_KERNEL_THREAD_CREATE_TOLERANCE_100NS,
+        &start_address,
+        &owner_pid) == AC_THREAD_START_TID_REUSED);
+    AC_CHECK(start_address == 0u);
+    AC_CHECK(owner_pid == GetCurrentProcessId());
+    CloseHandle(self);
+
+    /*
+     * The thread ID names a thread of another process: a suspended child
+     * stands in for the process that received the recycled ID.
+     */
+    directory_length = GetSystemDirectoryW(command, MAX_PATH);
+    if (directory_length == 0 || directory_length >= MAX_PATH ||
+        wcscat_s(command, sizeof(command) / sizeof(command[0]),
+                 L"\\cmd.exe") != 0) {
+        AC_CHECK(false);
+        return;
+    }
+    memset(&startup, 0, sizeof(startup));
+    startup.cb = (DWORD)sizeof(startup);
+    memset(&child, 0, sizeof(child));
+    if (!CreateProcessW(
+            command,
+            NULL,
+            NULL,
+            NULL,
+            FALSE,
+            CREATE_SUSPENDED | CREATE_NO_WINDOW,
+            NULL,
+            NULL,
+            &startup,
+            &child)) {
+        AC_CHECK(false);
+        return;
+    }
+    AC_CHECK(ac_kernel_classify_thread_start(
+        child.hThread,
+        ERROR_SUCCESS,
+        GetCurrentProcessId(),
+        0,
+        &start_address,
+        &owner_pid) == AC_THREAD_START_TID_REUSED);
+    AC_CHECK(owner_pid == child.dwProcessId);
+    AC_CHECK(start_address == 0u);
+    AC_CHECK(ac_kernel_resolve_thread_start(
+        child.dwThreadId,
+        GetCurrentProcessId(),
+        0,
+        &start_address,
+        &owner_pid) == AC_THREAD_START_TID_REUSED);
+    AC_CHECK(owner_pid == child.dwProcessId);
+    (void)TerminateProcess(child.hProcess, 0);
+    (void)WaitForSingleObject(child.hProcess, 10000u);
+    CloseHandle(child.hThread);
+    CloseHandle(child.hProcess);
+
+    /*
+     * Even when the foreign thread's address lies outside every module of
+     * the target, the observation must not become an unlinked start.
+     */
+    memset(&observation, 0, sizeof(observation));
+    observation.sequence = 4u;
+    observation.thread_id = (uint32_t)child.dwThreadId;
+    observation.creator_pid = (uint32_t)GetCurrentProcessId();
+    observation.start_address = 0x50000u;
+    observation.start_status = (uint32_t)AC_THREAD_START_TID_REUSED;
+    observation.observed_owner_pid = (uint32_t)owner_pid;
+    if (!ac_test_correlate_thread_observation(
+            &observation,
+            L"ac-thread-reused",
+            path,
+            sizeof(path) / sizeof(path[0]))) {
+        AC_CHECK(false);
+        return;
+    }
+    AC_CHECK(ac_test_log_contains_both(
+        path,
+        "\"severity\":\"info\"",
+        "\"event\":\"kernel_thread_start_tid_reused\""));
+    AC_CHECK(ac_test_log_contains_both(
+        path,
+        "\"reason\":\"thread_id_reused\"",
+        "\"reuse_evidence\":\"foreign_process\""));
+    AC_CHECK(ac_test_log_contains_both(
+        path,
+        "\"event\":\"kernel_thread_scan_correlation\"",
+        "\"thread_ids_reused\":1"));
+    AC_CHECK(!ac_test_log_contains(path, "kernel_thread_start_unlinked"));
+    AC_CHECK(!ac_test_log_contains(path, "0x50000"));
+    (void)_wremove(path);
+}
+
 static void test_collector_attestation_current_image(void)
 {
     AcCollectorAttestation result;
@@ -2176,6 +2488,8 @@ static const AcCoreTestCase g_test_cases[] = {
     {"kernel_registration_reason", test_kernel_registration_failure_reason},
     {"kernel_user_correlation", test_kernel_user_module_correlation},
     {"kernel_thread_correlation", test_kernel_thread_start_correlation},
+    {"kernel_thread_exited_early", test_kernel_thread_exited_before_query},
+    {"kernel_thread_tid_reused", test_kernel_thread_id_reused},
     {"attestation_current_image", test_collector_attestation_current_image},
     {"attestation_nonce_binding", test_collector_attestation_nonce_binding},
     {"attestation_invalid", test_collector_attestation_rejects_invalid_challenge},

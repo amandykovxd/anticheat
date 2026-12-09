@@ -212,8 +212,8 @@ are additionally tested with AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ### Automated test inventory
 
-Windows builds register 88 independent CTest cases: 38 portable algorithms,
-42 Windows collector/core behaviors, 3 CLI contracts, and the transport,
+Windows builds register 90 independent CTest cases: 38 portable algorithms,
+44 Windows collector/core behaviors, 3 CLI contracts, and the transport,
 manifest-signing, log-verifier, watchdog, and engine-integration suites.
 macOS builds register 50 cases: 38 portable cases, 3 CLI contracts, one live
 self-scan, one suspicious-region integration test, one log-rotation
@@ -251,7 +251,7 @@ ctest --preset windows-x64-release -R "^core\.least_privilege_process_access$"
 The available labels include `portable`, `core`, `cli`, `windows`, `macos`,
 `linux`, `transport`, `manifest`, `operations`, `integration`, and
 `integrations`. The Windows CI matrix rejects a configuration that does not
-expose exactly 83 independent CTest entries.
+expose exactly 90 independent CTest entries.
 
 ## Build and run on macOS
 
@@ -765,6 +765,8 @@ Kernel-originated records contain the driver's independent sequence number and
 - `kernel_thread_created`;
 - `kernel_thread_exited`;
 - `kernel_thread_start_unlinked`;
+- `kernel_thread_start_unavailable`;
+- `kernel_thread_start_tid_reused`;
 - `kernel_thread_scan_correlation`;
 - `kernel_event_queue_saturated`;
 - `kernel_event_queue_overflow`;

@@ -437,6 +437,8 @@ if(BUILD_TESTING)
         kernel_registration_reason
         kernel_user_correlation
         kernel_thread_correlation
+        kernel_thread_exited_early
+        kernel_thread_tid_reused
         attestation_current_image
         attestation_nonce_binding
         attestation_invalid
