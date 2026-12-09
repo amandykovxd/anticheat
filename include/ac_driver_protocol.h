@@ -56,7 +56,15 @@ enum {
     AC_DRIVER_EVENT_FLAG_SYSTEM_IMAGE = 0x00000002u,
     AC_DRIVER_EVENT_FLAG_PATH_UNAVAILABLE = 0x00000004u,
     AC_DRIVER_EVENT_FLAG_HANDLE_DUPLICATE = 0x00000008u,
-    AC_DRIVER_EVENT_FLAG_KERNEL_HANDLE = 0x00000010u
+    AC_DRIVER_EVENT_FLAG_KERNEL_HANDLE = 0x00000010u,
+    /*
+     * Set on the TARGET_CHANGED event that opens a session when the previous
+     * session ended because its owner's handle was closed without clearing
+     * the target (collector crash or termination). parent_process_id then
+     * holds the PID that registered that session and reserved the number of
+     * sessions released this way since the driver loaded.
+     */
+    AC_DRIVER_EVENT_FLAG_PREVIOUS_SESSION_ABANDONED = 0x00000020u
 };
 
 enum {

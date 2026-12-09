@@ -204,8 +204,8 @@ are additionally tested with AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ### Automated test inventory
 
-Windows builds register 82 independent CTest cases: 36 portable algorithms,
-38 Windows collector/core behaviors, 3 CLI contracts, and the transport,
+Windows builds register 84 independent CTest cases: 36 portable algorithms,
+40 Windows collector/core behaviors, 3 CLI contracts, and the transport,
 manifest-signing, log-verifier, watchdog, and engine-integration suites.
 macOS builds register 48 cases: 36 portable cases, 3 CLI contracts, one live
 self-scan, one suspicious-region integration test, one log-rotation
@@ -241,7 +241,7 @@ ctest --preset windows-x64-release -R "^core\.least_privilege_process_access$"
 The available labels include `portable`, `core`, `cli`, `windows`, `macos`,
 `linux`, `transport`, `manifest`, `operations`, `integration`, and
 `integrations`. The Windows CI matrix rejects a configuration that does not
-expose exactly 82 independent CTest entries.
+expose exactly 83 independent CTest entries.
 
 ## Build and run on macOS
 

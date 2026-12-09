@@ -483,5 +483,9 @@ void ac_kernel_client_correlate_scan(
     uint64_t scan_id,
     const AcRangeIndex *module_ranges,
     uint64_t *mismatches_out);
+void ac_log_kernel_event(AcLogger *logger, const AcDriverEvent *event);
+const char *ac_kernel_registration_failure_reason(
+    DWORD error,
+    bool target_exited);
 
 #endif
