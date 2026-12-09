@@ -23,7 +23,7 @@ that made the change.
   `kernel_thread_scan_correlation` adds `starts_outside_loader_modules`,
   `threads_exited_before_query` and `thread_ids_reused`. The driver and the
   IOCTL protocol are unchanged
-  ([#47](https://github.com/amandykovxd/anticheat/issues/47)).
+  ([#81](https://github.com/amandykovxd/anticheat/pull/81)).
 
 ## [0.6.0] - 2026-12-09
 
