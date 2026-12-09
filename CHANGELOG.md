@@ -83,6 +83,13 @@ that made the change.
   registration. `kernel_target_registration_failed` reports `target_exited`,
   `session_conflict` or `target_not_found` as its `reason`
   ([#71](https://github.com/amandykovxd/anticheat/pull/71)).
+- The Linux audit sensor starts at the end of `--audit-log` instead of
+  replaying its history, which could report old `process_vm_writev` records
+  against a reused PID. It reads the old file to its end before following a
+  rename-and-recreate rotation, restarts at offset 0 after a copytruncate,
+  identifies files by `(st_dev, st_ino)`, and parses a record only once its
+  newline has arrived. Each rotation emits `linux_kernel_audit_rotated`
+  ([#69](https://github.com/amandykovxd/anticheat/pull/69)).
 - The shipper follows rotated generations in order and checks the identity of
   the file it actually opened, so a rotation between two reads no longer skips
   or repeats a segment ([#56](https://github.com/amandykovxd/anticheat/pull/56)).
