@@ -1,0 +1,62 @@
+name: rerun-unassigned
+
+# Hosted macOS capacity has been intermittent: a job can wait 15 minutes
+# without being assigned a runner and is then cancelled with zero steps run,
+# which marks the whole run as failed although no code was tested. This
+# workflow re-runs such a run's failed jobs, at most twice, and only when
+# every unsuccessful job was cancelled before any step started. A job that
+# failed while running is never re-run here.
+#
+# It runs in the base repository's context but never checks out or executes
+# code from the triggering run, so it is safe for runs from forks.
+
+on:
+  workflow_run:
+    workflows: [build-and-test, static-analysis, codeql]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rerun-unassigned-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  rerun:
+    name: re-run jobs that never got a runner
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # Re-run the failed jobs of the triggering run.
+
+    steps:
+      - name: Re-run when every unsuccessful job lacked a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          jobs=$(gh api --paginate \
+            "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
+                  | [.name, .conclusion, (.steps | length), (.runner_name // "")] | @tsv')
+          if [ -z "$jobs" ]; then
+            echo "No unsuccessful jobs in attempt $RUN_ATTEMPT."
+            exit 0
+          fi
+          printf '%s\n' "$jobs"
+          # Re-run only if every unsuccessful job was cancelled with no step
+          # started and no runner assigned.
+          if printf '%s\n' "$jobs" | awk -F'\t' \
+              '!($2 == "cancelled" && $3 == 0 && $4 == "") { bad = 1 } END { exit bad }'; then
+            echo "::notice::Run $RUN_ID attempt $RUN_ATTEMPT: jobs were never assigned a runner; re-running them."
+            gh run rerun "$RUN_ID" --failed
+          else
+            echo "At least one job failed after it started; not re-running."
+          fi
