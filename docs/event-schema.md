@@ -407,10 +407,48 @@ The callback does not remove access rights or reject the operation.
 `creator_pid`, and the best-effort `start_address`. The collector retains
 creation observations until the next module snapshot.
 
-`kernel_thread_start_unlinked` is `high` when a nonzero start address is
-outside every loader-visible module. `kernel_thread_start_unavailable` is
-`low` and describes a thread that exited or could not be queried.
-`kernel_thread_scan_correlation` summarizes both classes.
+The driver reports only the thread ID. The collector opens the thread when it
+drains the queue, which can be one poll interval or more after creation, so it
+checks the thread it opened before using its start address: the thread must
+belong to the target (`GetProcessIdOfThread`), and its creation time
+(`GetThreadTimes`) must be within one second of the driver's
+`kernel_timestamp_100ns`. When either check fails, the ID was reused by
+another thread, and `kernel_thread_created` reports `start_address` `0x0`.
+
+Each creation observation that does not start inside a loader-visible module
+produces one of these events at the next scan:
+
+| Event | Severity | `reason` | Meaning |
+| --- | --- | --- | --- |
+| `kernel_thread_start_unlinked` | `high` | `thread_start_outside_loader_modules` | The target's thread was resolved, and its start address is outside every loader-visible module. |
+| `kernel_thread_start_unavailable` | `info` | `thread_exited_before_query` | `OpenThread` failed with `ERROR_INVALID_PARAMETER`: the thread exited, and its last handle was closed, before the collector looked it up. |
+| `kernel_thread_start_unavailable` | `low` | `thread_query_access_denied` | `OpenThread` failed with `ERROR_ACCESS_DENIED`: the thread exists but cannot be queried. |
+| `kernel_thread_start_unavailable` | `low` | `thread_query_failed` | Any other failure to open the thread or to read its owner, creation time or start address. |
+| `kernel_thread_start_tid_reused` | `info` | `thread_id_reused` | The ID now names a different thread. `reuse_evidence` is `foreign_process` when that thread belongs to `observed_owner_pid`, another process, or `creation_time_mismatch` when it belongs to the target but was created at another time. |
+
+All of them carry `scan_id`, `driver_sequence`, `thread_id`, `creator_pid`,
+`start_address`, `reason` and `start_address_available`;
+`kernel_thread_start_tid_reused` adds `reuse_evidence` and
+`observed_owner_pid`. Only `kernel_thread_start_unlinked` carries a nonzero
+`start_address`: the address of a reused ID belongs to another thread and is
+never reported.
+
+Before this classification, a thread that exited was reported as `low`
+`kernel_thread_start_unavailable` with `reason`
+`thread_start_outside_loader_modules`, and a reused ID could produce a false
+`kernel_thread_start_unlinked`. A thread that exited, or whose ID was reused,
+left nothing for the collector to inspect, so it is a coverage gap rather than
+evidence and is recorded at `info`; a live thread that cannot be queried
+stays `low`. A thread that runs and exits within one poll interval is also how
+injected code avoids this check; until the driver captures the start address
+itself, consumers that want to weigh such threads can count
+`thread_exited_before_query` per session.
+
+`kernel_thread_scan_correlation` summarizes the scan: `threads_observed`,
+`starts_inside_loader_modules`, `starts_suspicious_or_unavailable` (every
+class above), `starts_outside_loader_modules`, `threads_exited_before_query`,
+`thread_ids_reused` and `observations_omitted`. Any of these classes sets
+`telemetry_complete` to `false` for the session.
 
 ## System threat sensor events
 
@@ -823,6 +861,31 @@ driver identity remains telemetry rather than authorization.
 when an observed file is absent from the pinned manifest or its SHA-256 does
 not match. A driver whose file cannot be hashed is `medium`. These remain
 signals because the endpoint can tamper with user-mode observations.
+
+Both events carry `path`, `file_sha256` (`null` when the file was not
+hashed), `file_size`, `manifest_sha256`, and `reason`. A manifest entry is
+found by kind and file name (case-insensitive) and then checked in this
+order; the first failed check is the `reason`:
+
+| `reason` | Severity | Meaning |
+| --- | --- | --- |
+| `module_not_in_manifest`, `driver_not_in_manifest` | `high` | No entry of this kind names the file. |
+| `manifest_size_mismatch` | `high` | The entry has `size=` and the file size differs. Decided from file metadata before the file is read: `file_sha256` is `null` and the file is not hashed. Adds `expected_size`. |
+| `manifest_hash_mismatch` | `high` | The SHA-256 differs. |
+| `manifest_path_mismatch` | `medium` | The bytes match, but the entry has `path=` and the file was loaded from another location. Adds `expected_path` (the `path=` value, `/`-separated, relative to the application directory). |
+| `driver_hash_unavailable` | `medium` | A driver that could not be hashed. |
+
+`manifest_path_mismatch` is `medium` because the file is authentic; it
+signals a copy loaded from an unexpected directory, for example a planted
+DLL search-order copy. The application directory is the directory of the
+target's main executable as the collector observes it; paths compare
+case-insensitively, without resolving links, short names, or junctions, so a
+legitimate load through such an alias is reported rather than accepted.
+
+For modules, the size check runs when a module's integrity baseline is
+built, so a module too large or unreadable for the baseline is still checked
+against `size=`. The `module_identity_observed` event of the same module
+follows only when the baseline succeeds.
 
 `loaded_kernel_driver_observed` contains image base, normalized path, optional
 SHA-256, file size, and source `psapi_startup_snapshot`.

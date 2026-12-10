@@ -1069,7 +1069,8 @@ int wmain(int argc, wchar_t **argv)
             threat_sensor,
             &logger,
             target.pid,
-            manifest_ready ? &manifest : NULL);
+            manifest_ready ? &manifest : NULL,
+            target.directory);
         ac_threat_sensor_report_input_posture(
             threat_sensor,
             &logger,

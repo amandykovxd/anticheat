@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=System
 ClassGuid={4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider=%ProviderName%
-DriverVer=12/08/2026,0.5.0.0
+DriverVer=12/09/2026,0.6.0.0
 CatalogFile=AcTelemetry.cat
 PnpLockdown=1
 

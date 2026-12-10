@@ -1,6 +1,8 @@
 #include "ac.h"
 
+#include <inttypes.h>
 #include <share.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -125,11 +127,18 @@ static const wchar_t *ac_manifest_base_name(const wchar_t *path)
     return base;
 }
 
+/*
+ * `relative_path_utf8` is NULL or empty when the entry has no path
+ * constraint; the envelope parser has already rejected '\', ':', empty, "."
+ * and ".." segments, so replacing '/' with '\' yields a relative Win32 path.
+ */
 static bool ac_manifest_push(
     AcManifest *manifest,
     AcManifestKind kind,
     const uint8_t digest[AC_SHA256_DIGEST_SIZE],
-    const char *file_name_utf8)
+    const char *file_name_utf8,
+    const uint64_t *size,
+    const char *relative_path_utf8)
 {
     AcManifestEntry entry;
     int required;
@@ -140,13 +149,20 @@ static bool ac_manifest_push(
         file_name_utf8 == NULL || file_name_utf8[0] == '\0' ||
         strchr(file_name_utf8, '/') != NULL ||
         strchr(file_name_utf8, '\\') != NULL ||
-        strchr(file_name_utf8, ':') != NULL) {
+        strchr(file_name_utf8, ':') != NULL ||
+        (relative_path_utf8 != NULL &&
+         (strchr(relative_path_utf8, '\\') != NULL ||
+          strchr(relative_path_utf8, ':') != NULL))) {
         return false;
     }
 
     memset(&entry, 0, sizeof(entry));
     entry.kind = kind;
     memcpy(entry.sha256, digest, sizeof(entry.sha256));
+    if (size != NULL) {
+        entry.has_size = true;
+        entry.size = *size;
+    }
     required = MultiByteToWideChar(
         CP_UTF8,
         MB_ERR_INVALID_CHARS,
@@ -156,6 +172,25 @@ static bool ac_manifest_push(
         (int)(sizeof(entry.file_name) / sizeof(entry.file_name[0])));
     if (required <= 0) {
         return false;
+    }
+    if (relative_path_utf8 != NULL && relative_path_utf8[0] != '\0') {
+        wchar_t *cursor;
+
+        required = MultiByteToWideChar(
+            CP_UTF8,
+            MB_ERR_INVALID_CHARS,
+            relative_path_utf8,
+            -1,
+            entry.relative_path,
+            (int)(sizeof(entry.relative_path) / sizeof(entry.relative_path[0])));
+        if (required <= 0) {
+            return false;
+        }
+        for (cursor = entry.relative_path; *cursor != L'\0'; ++cursor) {
+            if (*cursor == L'/') {
+                *cursor = L'\\';
+            }
+        }
     }
 
     for (index = 0; index < manifest->count; ++index) {
@@ -274,7 +309,9 @@ bool ac_manifest_load_pinned(
                     manifest,
                     AC_MANIFEST_MODULE,
                     digest,
-                    file_name)) {
+                    file_name,
+                    NULL,
+                    NULL)) {
                 goto fail;
             }
         } else if (strcmp(kind_text, "driver") == 0) {
@@ -282,7 +319,9 @@ bool ac_manifest_load_pinned(
                     manifest,
                     AC_MANIFEST_DRIVER,
                     digest,
-                    file_name)) {
+                    file_name,
+                    NULL,
+                    NULL)) {
                 goto fail;
             }
         } else {
@@ -310,16 +349,16 @@ fail:
 
 static bool ac_manifest_envelope_entry(
     void *user,
-    AcManifestEnvelopeEntryKind kind,
-    const uint8_t sha256[AC_SHA256_DIGEST_SIZE],
-    const char *file_name)
+    const AcManifestEnvelopeEntry *entry)
 {
     return ac_manifest_push(
         (AcManifest *)user,
-        kind == AC_MANIFEST_ENVELOPE_DRIVER
+        entry->kind == AC_MANIFEST_ENVELOPE_DRIVER
             ? AC_MANIFEST_DRIVER : AC_MANIFEST_MODULE,
-        sha256,
-        file_name);
+        entry->sha256,
+        entry->file_name,
+        entry->has_size ? &entry->size : NULL,
+        entry->path);
 }
 
 static bool ac_manifest_read_bounded(
@@ -432,38 +471,111 @@ bool ac_manifest_load_signed(
     return true;
 }
 
-AcManifestMatch ac_manifest_match(
+const AcManifestEntry *ac_manifest_lookup(
     const AcManifest *manifest,
     AcManifestKind kind,
-    const wchar_t *path,
-    const uint8_t sha256[AC_SHA256_DIGEST_SIZE])
+    const wchar_t *path)
 {
     const wchar_t *file_name = ac_manifest_base_name(path);
     size_t index;
 
-    if (manifest == NULL || !manifest->trusted || sha256 == NULL) {
-        return AC_MANIFEST_NOT_LISTED;
+    if (manifest == NULL || !manifest->trusted || file_name[0] == L'\0') {
+        return NULL;
     }
     for (index = 0; index < manifest->count; ++index) {
         const AcManifestEntry *entry = &manifest->entries[index];
-        if (entry->kind != kind ||
-            _wcsicmp(entry->file_name, file_name) != 0) {
-            continue;
+        if (entry->kind == kind &&
+            _wcsicmp(entry->file_name, file_name) == 0) {
+            return entry;
         }
-        return memcmp(
-                   entry->sha256,
-                   sha256,
-                   AC_SHA256_DIGEST_SIZE) == 0
-            ? AC_MANIFEST_AUTHORIZED
-            : AC_MANIFEST_HASH_MISMATCH;
     }
-    return AC_MANIFEST_NOT_LISTED;
+    return NULL;
+}
+
+/*
+ * True when `path` is exactly `application_root` + '\' + the entry's
+ * relative path. The comparison is by component text only: the root is the
+ * collector's own view of the target's image directory, so both sides come
+ * from the same loader-reported path form.
+ */
+static bool ac_manifest_path_matches(
+    const AcManifestEntry *entry,
+    const wchar_t *application_root,
+    const wchar_t *path)
+{
+    size_t root_length;
+
+    if (entry->relative_path[0] == L'\0') {
+        return true;
+    }
+    if (application_root == NULL || path == NULL) {
+        return false;
+    }
+    root_length = wcslen(application_root);
+    while (root_length != 0 &&
+           (application_root[root_length - 1u] == L'\\' ||
+            application_root[root_length - 1u] == L'/')) {
+        --root_length;
+    }
+    if (root_length == 0 ||
+        wcslen(path) <= root_length ||
+        _wcsnicmp(path, application_root, root_length) != 0 ||
+        path[root_length] != L'\\') {
+        return false;
+    }
+    return _wcsicmp(path + root_length + 1u, entry->relative_path) == 0;
+}
+
+AcManifestMatch ac_manifest_match_size(
+    const AcManifest *manifest,
+    AcManifestKind kind,
+    const wchar_t *path,
+    uint64_t file_size)
+{
+    const AcManifestEntry *entry = ac_manifest_lookup(manifest, kind, path);
+
+    if (entry == NULL) {
+        return AC_MANIFEST_NOT_LISTED;
+    }
+    return entry->has_size && entry->size != file_size
+        ? AC_MANIFEST_SIZE_MISMATCH
+        : AC_MANIFEST_AUTHORIZED;
+}
+
+AcManifestMatch ac_manifest_match(
+    const AcManifest *manifest,
+    AcManifestKind kind,
+    const wchar_t *application_root,
+    const wchar_t *path,
+    uint64_t file_size,
+    const uint8_t sha256[AC_SHA256_DIGEST_SIZE])
+{
+    const AcManifestEntry *entry;
+
+    if (sha256 == NULL) {
+        return AC_MANIFEST_NOT_LISTED;
+    }
+    entry = ac_manifest_lookup(manifest, kind, path);
+    if (entry == NULL) {
+        return AC_MANIFEST_NOT_LISTED;
+    }
+    if (entry->has_size && entry->size != file_size) {
+        return AC_MANIFEST_SIZE_MISMATCH;
+    }
+    if (memcmp(entry->sha256, sha256, AC_SHA256_DIGEST_SIZE) != 0) {
+        return AC_MANIFEST_HASH_MISMATCH;
+    }
+    return ac_manifest_path_matches(entry, application_root, path)
+        ? AC_MANIFEST_AUTHORIZED
+        : AC_MANIFEST_PATH_MISMATCH;
 }
 
 AcManifestMatch ac_manifest_match_hex(
     const AcManifest *manifest,
     AcManifestKind kind,
+    const wchar_t *application_root,
     const wchar_t *path,
+    uint64_t file_size,
     const char *sha256_hex)
 {
     uint8_t digest[AC_SHA256_DIGEST_SIZE];
@@ -471,5 +583,76 @@ AcManifestMatch ac_manifest_match_hex(
     if (!ac_manifest_parse_hex(sha256_hex, digest)) {
         return AC_MANIFEST_HASH_MISMATCH;
     }
-    return ac_manifest_match(manifest, kind, path, digest);
+    return ac_manifest_match(
+        manifest, kind, application_root, path, file_size, digest);
+}
+
+AcSeverity ac_manifest_violation_severity(AcManifestMatch match)
+{
+    return match == AC_MANIFEST_PATH_MISMATCH
+        ? AC_SEVERITY_MEDIUM
+        : AC_SEVERITY_HIGH;
+}
+
+void ac_manifest_constraint_json(
+    const AcManifestEntry *entry,
+    AcManifestMatch match,
+    char *output,
+    size_t output_capacity)
+{
+    wchar_t relative[AC_MANIFEST_ENVELOPE_PATH_SIZE];
+    char utf8[AC_MANIFEST_ENVELOPE_PATH_SIZE * 3u];
+    char escaped[AC_MANIFEST_ENVELOPE_PATH_SIZE * 6u];
+    size_t index;
+
+    if (output == NULL || output_capacity == 0) {
+        return;
+    }
+    output[0] = '\0';
+    if (entry == NULL) {
+        return;
+    }
+    if (match == AC_MANIFEST_SIZE_MISMATCH && entry->has_size) {
+        (void)snprintf(
+            output,
+            output_capacity,
+            "\"expected_size\":%" PRIu64 ",",
+            entry->size);
+        return;
+    }
+    if (match != AC_MANIFEST_PATH_MISMATCH || entry->relative_path[0] == L'\0') {
+        return;
+    }
+    for (index = 0; index < AC_MANIFEST_ENVELOPE_PATH_SIZE; ++index) {
+        relative[index] = entry->relative_path[index] == L'\\'
+            ? L'/' : entry->relative_path[index];
+        if (relative[index] == L'\0') {
+            break;
+        }
+    }
+    relative[AC_MANIFEST_ENVELOPE_PATH_SIZE - 1u] = L'\0';
+    if (!ac_wide_to_utf8(relative, utf8, sizeof(utf8)) ||
+        !ac_json_escape(utf8, escaped, sizeof(escaped))) {
+        return;
+    }
+    (void)snprintf(output, output_capacity, "\"expected_path\":\"%s\",", escaped);
+}
+
+const char *ac_manifest_match_reason(AcManifestMatch match, AcManifestKind kind)
+{
+    switch (match) {
+    case AC_MANIFEST_AUTHORIZED:
+        return "manifest_authorized";
+    case AC_MANIFEST_HASH_MISMATCH:
+        return "manifest_hash_mismatch";
+    case AC_MANIFEST_SIZE_MISMATCH:
+        return "manifest_size_mismatch";
+    case AC_MANIFEST_PATH_MISMATCH:
+        return "manifest_path_mismatch";
+    case AC_MANIFEST_NOT_LISTED:
+        break;
+    }
+    return kind == AC_MANIFEST_DRIVER
+        ? "driver_not_in_manifest"
+        : "module_not_in_manifest";
 }

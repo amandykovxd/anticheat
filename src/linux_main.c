@@ -20,7 +20,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define AC_LINUX_VERSION "0.5.0"
+#define AC_LINUX_VERSION "0.6.0"
 #define AC_LINUX_SCHEMA 5u
 #define AC_LINUX_MAX_FDS 32768u
 #define AC_LINUX_JSON_PATH_CAPACITY (PATH_MAX * 6u + 1u)

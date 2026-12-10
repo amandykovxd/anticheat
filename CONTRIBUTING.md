@@ -100,7 +100,8 @@ input: `fuzz_json_escape` (JSON escaping and UTF-8 repair),
 a brute-force model), `fuzz_pe` (PE parsing, section materialization,
 relocation and import masking), `fuzz_manifest_envelope` (signed
 `ac-manifest-v2` parsing; the harness signs each input with a test key so
-the body parser is reached) and `fuzz_ed25519` (signature verification).
+the body parser is reached, and also parses it as a lone entry line to check
+the `size=`/`path=` grammar and its canonical re-rendering) and `fuzz_ed25519` (signature verification).
 Each asserts invariants beyond memory safety and aborts when one fails.
 
 ClusterFuzzLite runs them on every pull request that touches `src/`, `fuzz/`

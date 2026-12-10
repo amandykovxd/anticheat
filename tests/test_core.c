@@ -1502,17 +1502,23 @@ static void test_manifest_pinned_load_and_match(void)
     AC_CHECK(ac_manifest_match(
         &manifest,
         AC_MANIFEST_MODULE,
+        L"C:\\game",
         L"C:\\game\\test.dll",
+        123u,
         zero_digest) == AC_MANIFEST_AUTHORIZED);
     AC_CHECK(ac_manifest_match(
         &manifest,
         AC_MANIFEST_MODULE,
+        L"C:\\game",
         L"C:\\game\\test.dll",
+        123u,
         other_digest) == AC_MANIFEST_HASH_MISMATCH);
     AC_CHECK(ac_manifest_match(
         &manifest,
         AC_MANIFEST_MODULE,
+        L"C:\\game",
         L"C:\\game\\missing.dll",
+        123u,
         zero_digest) == AC_MANIFEST_NOT_LISTED);
     ac_manifest_free(&manifest);
     (void)_wremove(path);
@@ -1639,7 +1645,9 @@ static void test_manifest_signed_load_and_match(void)
     AC_CHECK(ac_manifest_match(
         &manifest,
         AC_MANIFEST_MODULE,
+        L"C:\\game",
         L"C:\\game\\TEST.dll",
+        123u,
         zero_digest) == AC_MANIFEST_AUTHORIZED);
 
     /* The optional control-plane pin is enforced in addition to the signature. */
@@ -1751,6 +1759,267 @@ static void test_integrity_reports_manifest_violation(void)
     ac_test_integrity_teardown(&fixture);
 }
 
+/* Signed with tools/manifest_tool.py (seed 00..1f); tests/test_manifest_tool.py
+   checks the same signature. */
+static const char g_signed_manifest_attributes[] =
+    "ac-manifest-v2\n"
+    "application test-app\n"
+    "build-id cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdc"
+    "dcdcdcd\n"
+    "sequence 5\n"
+    "not-before 1700000000\n"
+    "not-after 1900000000\n"
+    "module 00000000000000000000000000000000000000000000000000000000000"
+    "00000 test.dll size=100 path=bin/test.dll\n"
+    "driver fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "fffff test.sys size=4096\n"
+    "signature ed25519 56475aa75463474c 295afa0762bf23b3e5eac06d1901a29"
+    "e07fc802fbd33b7d9bba82973ef0b0423e77ab822376747a3f0fc3ed970eff840"
+    "8b57ac4ed2ed2723f4ad44aba056b707\n";
+
+static void test_manifest_size_and_path_constraints(void)
+{
+    static const char ff_hex[] =
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+    const wchar_t *root = L"C:\\Game";
+    const wchar_t *module_path = L"C:\\Game\\bin\\test.dll";
+    AcManifest manifest;
+    AcManifestTrust trust;
+    uint8_t key[1][AC_ED25519_PUBLIC_KEY_SIZE];
+    uint8_t zero_digest[AC_SHA256_DIGEST_SIZE];
+    uint8_t ff_digest[AC_SHA256_DIGEST_SIZE];
+    wchar_t path[MAX_PATH];
+    char constraint[AC_MANIFEST_CONSTRAINT_JSON_SIZE];
+    const AcManifestEntry *entry;
+
+    ac_manifest_init(&manifest);
+    memset(zero_digest, 0, sizeof(zero_digest));
+    memset(ff_digest, 0xff, sizeof(ff_digest));
+    ac_test_signed_trust(&trust, key);
+    AC_CHECK(ac_temp_log_path(path, MAX_PATH, L"ac-manifest-attributes"));
+    AC_CHECK(ac_test_write_text_file(path, g_signed_manifest_attributes));
+    AC_CHECK(ac_manifest_load_signed(&manifest, path, &trust));
+    AC_CHECK(manifest.trusted && manifest.count == 2u);
+
+    entry = ac_manifest_lookup(&manifest, AC_MANIFEST_MODULE, L"D:\\x\\TEST.DLL");
+    AC_CHECK(entry != NULL);
+    if (entry != NULL) {
+        AC_CHECK(entry->has_size && entry->size == 100u);
+        AC_CHECK(wcscmp(entry->relative_path, L"bin\\test.dll") == 0);
+    }
+    entry = ac_manifest_lookup(&manifest, AC_MANIFEST_DRIVER, L"test.sys");
+    AC_CHECK(entry != NULL);
+    if (entry != NULL) {
+        AC_CHECK(entry->has_size && entry->size == 4096u);
+        AC_CHECK(entry->relative_path[0] == L'\0');
+    }
+
+    /* The size is decided from metadata, before any digest exists. */
+    AC_CHECK(ac_manifest_match_size(
+        &manifest, AC_MANIFEST_MODULE, module_path, 100u) == AC_MANIFEST_AUTHORIZED);
+    AC_CHECK(ac_manifest_match_size(
+        &manifest, AC_MANIFEST_MODULE, module_path, 101u) == AC_MANIFEST_SIZE_MISMATCH);
+    AC_CHECK(ac_manifest_match_size(
+        &manifest, AC_MANIFEST_MODULE, L"C:\\Game\\other.dll", 1u) == AC_MANIFEST_NOT_LISTED);
+
+    AC_CHECK(ac_manifest_match(
+        &manifest, AC_MANIFEST_MODULE, root, module_path, 100u, zero_digest) ==
+        AC_MANIFEST_AUTHORIZED);
+    AC_CHECK(ac_manifest_match(
+        &manifest, AC_MANIFEST_MODULE, L"c:\\game\\", L"C:\\GAME\\Bin\\Test.dll", 100u,
+        zero_digest) == AC_MANIFEST_AUTHORIZED);
+    AC_CHECK(ac_manifest_match(
+        &manifest, AC_MANIFEST_MODULE, L"C:\\", L"C:\\bin\\test.dll", 100u, zero_digest) ==
+        AC_MANIFEST_AUTHORIZED);
+
+    /* Order: size, then digest, then location. */
+    AC_CHECK(ac_manifest_match(
+        &manifest, AC_MANIFEST_MODULE, root, L"C:\\Elsewhere\\test.dll", 99u, ff_digest) ==
+        AC_MANIFEST_SIZE_MISMATCH);
+    AC_CHECK(ac_manifest_match(
+        &manifest, AC_MANIFEST_MODULE, root, L"C:\\Elsewhere\\test.dll", 100u, ff_digest) ==
+        AC_MANIFEST_HASH_MISMATCH);
+
+    /* An authentic file outside its declared location. */
+    AC_CHECK(ac_manifest_match(
+        &manifest, AC_MANIFEST_MODULE, root, L"C:\\Game\\test.dll", 100u, zero_digest) ==
+        AC_MANIFEST_PATH_MISMATCH);
+    AC_CHECK(ac_manifest_match(
+        &manifest, AC_MANIFEST_MODULE, root, L"C:\\Game2\\bin\\test.dll", 100u, zero_digest) ==
+        AC_MANIFEST_PATH_MISMATCH);
+    AC_CHECK(ac_manifest_match(
+        &manifest, AC_MANIFEST_MODULE, root, L"C:\\Game\\x\\bin\\test.dll", 100u,
+        zero_digest) == AC_MANIFEST_PATH_MISMATCH);
+    AC_CHECK(ac_manifest_match(
+        &manifest, AC_MANIFEST_MODULE, root, L"C:\\Temp\\bin\\test.dll", 100u, zero_digest) ==
+        AC_MANIFEST_PATH_MISMATCH);
+    AC_CHECK(ac_manifest_match(
+        &manifest, AC_MANIFEST_MODULE, NULL, module_path, 100u, zero_digest) ==
+        AC_MANIFEST_PATH_MISMATCH);
+
+    /* Without path= an entry is not bound to a directory. */
+    AC_CHECK(ac_manifest_match_hex(
+        &manifest, AC_MANIFEST_DRIVER, NULL, L"C:\\Windows\\System32\\drivers\\test.sys",
+        4096u, ff_hex) == AC_MANIFEST_AUTHORIZED);
+    AC_CHECK(ac_manifest_match_hex(
+        &manifest, AC_MANIFEST_DRIVER, root, L"C:\\Windows\\System32\\drivers\\test.sys",
+        4095u, ff_hex) == AC_MANIFEST_SIZE_MISMATCH);
+
+    AC_CHECK(strcmp(
+        ac_manifest_match_reason(AC_MANIFEST_SIZE_MISMATCH, AC_MANIFEST_MODULE),
+        "manifest_size_mismatch") == 0);
+    AC_CHECK(strcmp(
+        ac_manifest_match_reason(AC_MANIFEST_PATH_MISMATCH, AC_MANIFEST_MODULE),
+        "manifest_path_mismatch") == 0);
+    AC_CHECK(strcmp(
+        ac_manifest_match_reason(AC_MANIFEST_NOT_LISTED, AC_MANIFEST_DRIVER),
+        "driver_not_in_manifest") == 0);
+    AC_CHECK(ac_manifest_violation_severity(AC_MANIFEST_SIZE_MISMATCH) == AC_SEVERITY_HIGH);
+    AC_CHECK(ac_manifest_violation_severity(AC_MANIFEST_PATH_MISMATCH) == AC_SEVERITY_MEDIUM);
+
+    entry = ac_manifest_lookup(&manifest, AC_MANIFEST_MODULE, module_path);
+    ac_manifest_constraint_json(entry, AC_MANIFEST_SIZE_MISMATCH, constraint, sizeof(constraint));
+    AC_CHECK(strcmp(constraint, "\"expected_size\":100,") == 0);
+    ac_manifest_constraint_json(entry, AC_MANIFEST_PATH_MISMATCH, constraint, sizeof(constraint));
+    AC_CHECK(strcmp(constraint, "\"expected_path\":\"bin/test.dll\",") == 0);
+    ac_manifest_constraint_json(entry, AC_MANIFEST_HASH_MISMATCH, constraint, sizeof(constraint));
+    AC_CHECK(constraint[0] == '\0');
+
+    ac_manifest_free(&manifest);
+    (void)_wremove(path);
+}
+
+/* A trusted one-entry manifest for the module at `image_path`. */
+static bool ac_test_manifest_for_image(
+    AcManifest *manifest,
+    const wchar_t *image_path,
+    uint64_t size_delta,
+    const wchar_t *relative_path)
+{
+    const wchar_t *base_name = wcsrchr(image_path, L'\\');
+    char digest_hex[AC_SHA256_HEX_SIZE];
+    uint64_t size = 0;
+    AcManifestEntry *entry;
+    size_t index;
+
+    ac_manifest_init(manifest);
+    base_name = base_name != NULL ? base_name + 1u : image_path;
+    if (!ac_hash_file(image_path, digest_hex, &size)) {
+        return false;
+    }
+    entry = (AcManifestEntry *)calloc(1u, sizeof(*entry));
+    if (entry == NULL) {
+        return false;
+    }
+    entry->kind = AC_MANIFEST_MODULE;
+    entry->has_size = true;
+    entry->size = size + size_delta;
+    for (index = 0; index < AC_SHA256_DIGEST_SIZE; ++index) {
+        unsigned int value = 0;
+        (void)sscanf(digest_hex + index * 2u, "%2x", &value);
+        entry->sha256[index] = (uint8_t)value;
+    }
+    (void)wcsncpy_s(
+        entry->file_name,
+        sizeof(entry->file_name) / sizeof(entry->file_name[0]),
+        base_name,
+        _TRUNCATE);
+    if (relative_path != NULL) {
+        (void)swprintf_s(
+            entry->relative_path,
+            sizeof(entry->relative_path) / sizeof(entry->relative_path[0]),
+            L"%ls%ls",
+            relative_path,
+            base_name);
+    }
+    manifest->entries = entry;
+    manifest->count = 1u;
+    manifest->capacity = 1u;
+    memset(manifest->file_sha256, 'a', AC_SHA256_HEX_SIZE - 1u);
+    manifest->trusted = true;
+    return true;
+}
+
+static void test_integrity_reports_manifest_size_and_path(void)
+{
+    AcIntegrityFixture fixture;
+    AcManifest manifest;
+    AcScanStats stats;
+
+    /* Size mismatch: decided from metadata. The integrity baseline is capped
+       below the file size, so the file is never read, yet it is reported. */
+    ac_manifest_init(&manifest);
+    if (!ac_test_integrity_setup(&fixture, L"ac-manifest-size")) {
+        AC_CHECK(false);
+        ac_test_integrity_teardown(&fixture);
+        return;
+    }
+    AC_CHECK(ac_test_manifest_for_image(&manifest, fixture.target.image_path, 1u, NULL));
+    fixture.context->policy.manifest = &manifest;
+    fixture.context->policy.integrity_max_file_bytes = 512u;
+    memset(&stats, 0, sizeof(stats));
+    AC_CHECK(ac_scan_process(fixture.context, &fixture.target, 1u, &stats));
+    AC_CHECK(ac_test_log_contains_both(
+        fixture.log_path,
+        "\"event\":\"module_manifest_violation\"",
+        "\"reason\":\"manifest_size_mismatch\""));
+    AC_CHECK(ac_test_log_contains_both(
+        fixture.log_path,
+        "\"reason\":\"manifest_size_mismatch\"",
+        "\"file_sha256\":null"));
+    AC_CHECK(ac_test_log_contains_both(
+        fixture.log_path,
+        "\"reason\":\"manifest_size_mismatch\"",
+        "\"expected_size\":"));
+    AC_CHECK(ac_test_log_contains(
+        fixture.log_path,
+        "\"reason\":\"file_unreadable_or_too_large\""));
+    ac_manifest_free(&manifest);
+    ac_test_integrity_teardown(&fixture);
+
+    /* Path mismatch: the right bytes, loaded from an unexpected directory. */
+    if (!ac_test_integrity_setup(&fixture, L"ac-manifest-path")) {
+        AC_CHECK(false);
+        ac_test_integrity_teardown(&fixture);
+        return;
+    }
+    AC_CHECK(ac_test_manifest_for_image(
+        &manifest, fixture.target.image_path, 0u, L"elsewhere\\"));
+    fixture.context->policy.manifest = &manifest;
+    memset(&stats, 0, sizeof(stats));
+    AC_CHECK(ac_scan_process(fixture.context, &fixture.target, 1u, &stats));
+    AC_CHECK(ac_test_log_contains_both(
+        fixture.log_path,
+        "\"severity\":\"medium\",\"event\":\"module_manifest_violation\"",
+        "\"reason\":\"manifest_path_mismatch\""));
+    AC_CHECK(ac_test_log_contains_both(
+        fixture.log_path,
+        "\"reason\":\"manifest_path_mismatch\"",
+        "\"expected_path\":\"elsewhere/"));
+    AC_CHECK(!ac_test_log_contains(fixture.log_path, "manifest_size_mismatch"));
+    AC_CHECK(!ac_test_log_contains(fixture.log_path, "manifest_hash_mismatch"));
+    ac_manifest_free(&manifest);
+    ac_test_integrity_teardown(&fixture);
+
+    /* The declared location, size, and digest all match: no violation for
+       the image (other loaded modules are simply not listed). */
+    if (!ac_test_integrity_setup(&fixture, L"ac-manifest-authorized")) {
+        AC_CHECK(false);
+        ac_test_integrity_teardown(&fixture);
+        return;
+    }
+    AC_CHECK(ac_test_manifest_for_image(&manifest, fixture.target.image_path, 0u, L""));
+    fixture.context->policy.manifest = &manifest;
+    memset(&stats, 0, sizeof(stats));
+    AC_CHECK(ac_scan_process(fixture.context, &fixture.target, 1u, &stats));
+    AC_CHECK(ac_test_log_contains(fixture.log_path, "\"reason\":\"module_not_in_manifest\""));
+    AC_CHECK(!ac_test_log_contains(fixture.log_path, "manifest_path_mismatch"));
+    AC_CHECK(!ac_test_log_contains(fixture.log_path, "manifest_size_mismatch"));
+    AC_CHECK(!ac_test_log_contains(fixture.log_path, "manifest_hash_mismatch"));
+    ac_manifest_free(&manifest);
+    ac_test_integrity_teardown(&fixture);
+}
+
 static void test_kernel_thread_start_correlation(void)
 {
     AcKernelClient client;
@@ -1796,6 +2065,318 @@ static void test_kernel_thread_start_correlation(void)
         "\"event\":\"kernel_thread_scan_correlation\"",
         "\"starts_suspicious_or_unavailable\":1"));
     ac_range_index_free(&ranges);
+    (void)_wremove(path);
+}
+
+static DWORD WINAPI ac_test_thread_exits_immediately(LPVOID parameter)
+{
+    (void)parameter;
+    return 0;
+}
+
+static uint64_t ac_test_thread_creation_time(HANDLE thread)
+{
+    FILETIME creation;
+    FILETIME exit_time;
+    FILETIME kernel_time;
+    FILETIME user_time;
+
+    if (!GetThreadTimes(
+            thread,
+            &creation,
+            &exit_time,
+            &kernel_time,
+            &user_time)) {
+        return 0;
+    }
+    return ((uint64_t)creation.dwHighDateTime << 32) |
+        (uint64_t)creation.dwLowDateTime;
+}
+
+/*
+ * Logs one thread observation through the scan correlation, against a
+ * module range that contains its start address, and returns the log path.
+ */
+static bool ac_test_correlate_thread_observation(
+    const AcKernelThreadObservation *observation,
+    const wchar_t *stem,
+    wchar_t *path,
+    size_t path_capacity)
+{
+    AcKernelClient *client;
+    AcLogger logger;
+    AcRangeIndex ranges;
+    uint64_t mismatches = 0;
+    bool result = false;
+
+    if (!ac_temp_log_path(path, path_capacity, stem)) {
+        return false;
+    }
+    (void)_wremove(path);
+    client = (AcKernelClient *)malloc(sizeof(*client));
+    if (client == NULL) {
+        return false;
+    }
+    ac_kernel_client_init(client);
+    client->thread_observations[0] = *observation;
+    client->thread_observation_count = 1u;
+    ac_range_index_init(&ranges);
+    if (ac_range_index_add(&ranges, 0x9000u, 0x1000u)) {
+        ac_range_index_finalize(&ranges);
+        if (ac_logger_open(&logger, path, false, 0, 0)) {
+            ac_kernel_client_correlate_scan(
+                client,
+                &logger,
+                GetCurrentProcessId(),
+                9u,
+                &ranges,
+                &mismatches);
+            ac_logger_close(&logger);
+            result = client->thread_observation_count == 0u &&
+                !client->telemetry_complete &&
+                mismatches == 0u;
+        }
+    }
+    ac_range_index_free(&ranges);
+    free(client);
+    return result;
+}
+
+static void test_kernel_thread_exited_before_query(void)
+{
+    AcKernelThreadObservation observation;
+    AcThreadStartStatus status = AC_THREAD_START_TID_REUSED;
+    wchar_t path[MAX_PATH];
+    uint64_t start_address = 1u;
+    DWORD owner_pid = 1u;
+    DWORD thread_id = 0;
+    unsigned int attempt;
+    unsigned int poll;
+
+    AC_CHECK(strcmp(
+        ac_kernel_thread_start_reason(AC_THREAD_START_ACCESS_DENIED),
+        "thread_query_access_denied") == 0);
+    AC_CHECK(ac_kernel_classify_thread_start(
+        NULL,
+        ERROR_ACCESS_DENIED,
+        GetCurrentProcessId(),
+        0,
+        &start_address,
+        &owner_pid) == AC_THREAD_START_ACCESS_DENIED);
+    AC_CHECK(ac_kernel_classify_thread_start(
+        NULL,
+        ERROR_INVALID_PARAMETER,
+        GetCurrentProcessId(),
+        0,
+        &start_address,
+        &owner_pid) == AC_THREAD_START_THREAD_EXITED);
+    AC_CHECK(start_address == 0u && owner_pid == 0u);
+
+    /*
+     * A real thread that returns at once, whose last handle is closed
+     * before the collector looks it up. Another thread can take the ID in
+     * between; that is the reuse case, so try again with a new thread.
+     */
+    for (attempt = 0; attempt < 8u; ++attempt) {
+        HANDLE thread = CreateThread(
+            NULL,
+            0,
+            ac_test_thread_exits_immediately,
+            NULL,
+            0,
+            &thread_id);
+        uint64_t created;
+
+        if (thread == NULL) {
+            AC_CHECK(false);
+            return;
+        }
+        AC_CHECK(WaitForSingleObject(thread, 10000u) == WAIT_OBJECT_0);
+        created = ac_test_thread_creation_time(thread);
+        AC_CHECK(created != 0u);
+        CloseHandle(thread);
+
+        /*
+         * The thread object, and with it the ID, goes away once the last
+         * reference to the exited thread is released; until then the
+         * collector correctly reads the real start address.
+         */
+        for (poll = 0; poll < 250u; ++poll) {
+            status = ac_kernel_resolve_thread_start(
+                thread_id,
+                GetCurrentProcessId(),
+                created,
+                &start_address,
+                &owner_pid);
+            if (status != AC_THREAD_START_RESOLVED) {
+                break;
+            }
+            Sleep(20u);
+        }
+        if (status != AC_THREAD_START_TID_REUSED) {
+            break;
+        }
+    }
+    AC_CHECK(status == AC_THREAD_START_THREAD_EXITED);
+    AC_CHECK(start_address == 0u);
+
+    memset(&observation, 0, sizeof(observation));
+    observation.sequence = 3u;
+    observation.thread_id = (uint32_t)thread_id;
+    observation.creator_pid = (uint32_t)GetCurrentProcessId();
+    observation.start_status = (uint32_t)status;
+    if (!ac_test_correlate_thread_observation(
+            &observation,
+            L"ac-thread-exited",
+            path,
+            sizeof(path) / sizeof(path[0]))) {
+        AC_CHECK(false);
+        return;
+    }
+    AC_CHECK(ac_test_log_contains_both(
+        path,
+        "\"severity\":\"info\"",
+        "\"event\":\"kernel_thread_start_unavailable\""));
+    AC_CHECK(ac_test_log_contains_both(
+        path,
+        "\"event\":\"kernel_thread_start_unavailable\"",
+        "\"reason\":\"thread_exited_before_query\""));
+    AC_CHECK(ac_test_log_contains_both(
+        path,
+        "\"event\":\"kernel_thread_scan_correlation\"",
+        "\"threads_exited_before_query\":1"));
+    AC_CHECK(!ac_test_log_contains(path, "kernel_thread_start_unlinked"));
+    (void)_wremove(path);
+}
+
+static void test_kernel_thread_id_reused(void)
+{
+    AcKernelThreadObservation observation;
+    STARTUPINFOW startup;
+    PROCESS_INFORMATION child;
+    wchar_t command[MAX_PATH + 16u];
+    wchar_t path[MAX_PATH];
+    HANDLE self;
+    uint64_t created;
+    uint64_t start_address = 0;
+    DWORD owner_pid = 0;
+    UINT directory_length;
+
+    /* The thread ID names a live thread of the target: resolved. */
+    self = OpenThread(
+        THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION,
+        FALSE,
+        GetCurrentThreadId());
+    if (self == NULL) {
+        AC_CHECK(false);
+        return;
+    }
+    created = ac_test_thread_creation_time(self);
+    AC_CHECK(created != 0u);
+    AC_CHECK(ac_kernel_classify_thread_start(
+        self,
+        ERROR_SUCCESS,
+        GetCurrentProcessId(),
+        created,
+        &start_address,
+        &owner_pid) == AC_THREAD_START_RESOLVED);
+    AC_CHECK(start_address != 0u);
+    AC_CHECK(owner_pid == GetCurrentProcessId());
+
+    /* Same process, but created long after the driver saw the ID. */
+    AC_CHECK(ac_kernel_classify_thread_start(
+        self,
+        ERROR_SUCCESS,
+        GetCurrentProcessId(),
+        created - 4u * AC_KERNEL_THREAD_CREATE_TOLERANCE_100NS,
+        &start_address,
+        &owner_pid) == AC_THREAD_START_TID_REUSED);
+    AC_CHECK(start_address == 0u);
+    AC_CHECK(owner_pid == GetCurrentProcessId());
+    CloseHandle(self);
+
+    /*
+     * The thread ID names a thread of another process: a suspended child
+     * stands in for the process that received the recycled ID.
+     */
+    directory_length = GetSystemDirectoryW(command, MAX_PATH);
+    if (directory_length == 0 || directory_length >= MAX_PATH ||
+        wcscat_s(command, sizeof(command) / sizeof(command[0]),
+                 L"\\cmd.exe") != 0) {
+        AC_CHECK(false);
+        return;
+    }
+    memset(&startup, 0, sizeof(startup));
+    startup.cb = (DWORD)sizeof(startup);
+    memset(&child, 0, sizeof(child));
+    if (!CreateProcessW(
+            command,
+            NULL,
+            NULL,
+            NULL,
+            FALSE,
+            CREATE_SUSPENDED | CREATE_NO_WINDOW,
+            NULL,
+            NULL,
+            &startup,
+            &child)) {
+        AC_CHECK(false);
+        return;
+    }
+    AC_CHECK(ac_kernel_classify_thread_start(
+        child.hThread,
+        ERROR_SUCCESS,
+        GetCurrentProcessId(),
+        0,
+        &start_address,
+        &owner_pid) == AC_THREAD_START_TID_REUSED);
+    AC_CHECK(owner_pid == child.dwProcessId);
+    AC_CHECK(start_address == 0u);
+    AC_CHECK(ac_kernel_resolve_thread_start(
+        child.dwThreadId,
+        GetCurrentProcessId(),
+        0,
+        &start_address,
+        &owner_pid) == AC_THREAD_START_TID_REUSED);
+    AC_CHECK(owner_pid == child.dwProcessId);
+    (void)TerminateProcess(child.hProcess, 0);
+    (void)WaitForSingleObject(child.hProcess, 10000u);
+    CloseHandle(child.hThread);
+    CloseHandle(child.hProcess);
+
+    /*
+     * Even when the foreign thread's address lies outside every module of
+     * the target, the observation must not become an unlinked start.
+     */
+    memset(&observation, 0, sizeof(observation));
+    observation.sequence = 4u;
+    observation.thread_id = (uint32_t)child.dwThreadId;
+    observation.creator_pid = (uint32_t)GetCurrentProcessId();
+    observation.start_address = 0x50000u;
+    observation.start_status = (uint32_t)AC_THREAD_START_TID_REUSED;
+    observation.observed_owner_pid = (uint32_t)owner_pid;
+    if (!ac_test_correlate_thread_observation(
+            &observation,
+            L"ac-thread-reused",
+            path,
+            sizeof(path) / sizeof(path[0]))) {
+        AC_CHECK(false);
+        return;
+    }
+    AC_CHECK(ac_test_log_contains_both(
+        path,
+        "\"severity\":\"info\"",
+        "\"event\":\"kernel_thread_start_tid_reused\""));
+    AC_CHECK(ac_test_log_contains_both(
+        path,
+        "\"reason\":\"thread_id_reused\"",
+        "\"reuse_evidence\":\"foreign_process\""));
+    AC_CHECK(ac_test_log_contains_both(
+        path,
+        "\"event\":\"kernel_thread_scan_correlation\"",
+        "\"thread_ids_reused\":1"));
+    AC_CHECK(!ac_test_log_contains(path, "kernel_thread_start_unlinked"));
+    AC_CHECK(!ac_test_log_contains(path, "0x50000"));
     (void)_wremove(path);
 }
 
@@ -1907,6 +2488,8 @@ static const AcCoreTestCase g_test_cases[] = {
     {"kernel_registration_reason", test_kernel_registration_failure_reason},
     {"kernel_user_correlation", test_kernel_user_module_correlation},
     {"kernel_thread_correlation", test_kernel_thread_start_correlation},
+    {"kernel_thread_exited_early", test_kernel_thread_exited_before_query},
+    {"kernel_thread_tid_reused", test_kernel_thread_id_reused},
     {"attestation_current_image", test_collector_attestation_current_image},
     {"attestation_nonce_binding", test_collector_attestation_nonce_binding},
     {"attestation_invalid", test_collector_attestation_rejects_invalid_challenge},
@@ -1919,6 +2502,8 @@ static const AcCoreTestCase g_test_cases[] = {
     {"manifest_signed_load", test_manifest_signed_load_and_match},
     {"manifest_signed_rejections", test_manifest_signed_rejections},
     {"manifest_integrity_violation", test_integrity_reports_manifest_violation},
+    {"manifest_size_path", test_manifest_size_and_path_constraints},
+    {"manifest_integrity_size_path", test_integrity_reports_manifest_size_and_path},
     {"threat_process_indicators", test_threat_process_indicators},
     {"threat_device_indicators", test_threat_device_indicators},
     {"threat_posture_classification", test_threat_posture_classification},

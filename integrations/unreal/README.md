@@ -24,7 +24,7 @@ status is `Unsupported` (`PLATFORM_WINDOWS && !WITH_EDITOR`).
 ## Install
 
 **From a release (recommended).** Download `anticheat-unreal-plugin.zip`
-(and its `.sigstore.json`) from a release after v0.5.0, check it with cosign,
+(and its `.sigstore.json`) from v0.6.0 or later, check it with cosign,
 and extract it into your project's `Plugins/` folder. The
 [indie quickstart](../../docs/indie-quickstart.md) has the commands. The zip
 contains this plugin plus, from the same tagged build:

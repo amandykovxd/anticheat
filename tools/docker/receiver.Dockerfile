@@ -12,7 +12,7 @@ COPY tools/reference_receiver.py tools/transport_common.py tools/correlation_rul
 RUN groupadd --system anticheat \
     && useradd --system --gid anticheat --home-dir /var/lib/anticheat --no-create-home anticheat \
     && mkdir -p /var/lib/anticheat \
-    && chown -R anticheat:anticheat /var/lib/anticheat /app
+    && chown -R anticheat:anticheat /var/lib/anticheat
 
 VOLUME ["/var/lib/anticheat"]
 EXPOSE 8443

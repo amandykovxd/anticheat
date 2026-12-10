@@ -326,7 +326,24 @@ static bool ac_kernel_process_path(
     return result;
 }
 
-static uint64_t ac_kernel_query_thread_start(uint32_t thread_id)
+const char *ac_kernel_thread_start_reason(AcThreadStartStatus status)
+{
+    switch (status) {
+        case AC_THREAD_START_RESOLVED:
+            return "thread_start_outside_loader_modules";
+        case AC_THREAD_START_THREAD_EXITED:
+            return "thread_exited_before_query";
+        case AC_THREAD_START_ACCESS_DENIED:
+            return "thread_query_access_denied";
+        case AC_THREAD_START_TID_REUSED:
+            return "thread_id_reused";
+        case AC_THREAD_START_QUERY_FAILED:
+        default:
+            return "thread_query_failed";
+    }
+}
+
+static uint64_t ac_kernel_query_win32_start_address(HANDLE thread)
 {
     typedef LONG (NTAPI *AcNtQueryInformationThread)(
         HANDLE,
@@ -337,9 +354,7 @@ static uint64_t ac_kernel_query_thread_start(uint32_t thread_id)
     HMODULE ntdll;
     AcNtQueryInformationThread query;
     FARPROC procedure;
-    HANDLE thread;
     PVOID start_address = NULL;
-    uint64_t result = 0;
 
     ntdll = GetModuleHandleW(L"ntdll.dll");
     if (ntdll == NULL) {
@@ -353,23 +368,135 @@ static uint64_t ac_kernel_query_thread_start(uint32_t thread_id)
     }
     memcpy(&query, &procedure, sizeof(query));
 
-    thread = OpenThread(
-        THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION,
-        FALSE,
-        thread_id);
-    if (thread == NULL) {
-        return 0;
-    }
     if (query(
             thread,
             AC_THREAD_QUERY_SET_WIN32_START_ADDRESS,
             &start_address,
             (ULONG)sizeof(start_address),
-            NULL) >= 0) {
-        result = (uint64_t)(uintptr_t)start_address;
+            NULL) < 0) {
+        return 0;
     }
-    CloseHandle(thread);
-    return result;
+    return (uint64_t)(uintptr_t)start_address;
+}
+
+AcThreadStartStatus ac_kernel_classify_thread_start(
+    HANDLE thread,
+    DWORD open_error,
+    DWORD target_pid,
+    uint64_t created_100ns,
+    uint64_t *start_address_out,
+    DWORD *owner_pid_out)
+{
+    DWORD owner_pid;
+    uint64_t start_address;
+
+    if (start_address_out != NULL) {
+        *start_address_out = 0;
+    }
+    if (owner_pid_out != NULL) {
+        *owner_pid_out = 0;
+    }
+
+    if (thread == NULL) {
+        /*
+         * OpenThread reports a thread ID that no longer names a thread
+         * object as ERROR_INVALID_PARAMETER: the thread exited and every
+         * handle to it was closed before the queue was drained.
+         */
+        switch (open_error) {
+            case ERROR_INVALID_PARAMETER:
+                return AC_THREAD_START_THREAD_EXITED;
+            case ERROR_ACCESS_DENIED:
+                return AC_THREAD_START_ACCESS_DENIED;
+            default:
+                return AC_THREAD_START_QUERY_FAILED;
+        }
+    }
+
+    /*
+     * The driver reports only the thread ID, and the collector looks it up
+     * one poll interval or more after the callback ran. By then the thread
+     * can have exited and the ID can name another thread, in this process or
+     * in another one. The handle pins one thread object, so each check below
+     * applies to the thread whose start address is read.
+     */
+    owner_pid = GetProcessIdOfThread(thread);
+    if (owner_pid == 0) {
+        return AC_THREAD_START_QUERY_FAILED;
+    }
+    if (owner_pid_out != NULL) {
+        *owner_pid_out = owner_pid;
+    }
+    if (owner_pid != target_pid) {
+        return AC_THREAD_START_TID_REUSED;
+    }
+
+    if (created_100ns != 0) {
+        FILETIME creation;
+        FILETIME exit_time;
+        FILETIME kernel_time;
+        FILETIME user_time;
+        uint64_t thread_created;
+        uint64_t distance;
+
+        if (!GetThreadTimes(
+                thread,
+                &creation,
+                &exit_time,
+                &kernel_time,
+                &user_time)) {
+            return AC_THREAD_START_QUERY_FAILED;
+        }
+        thread_created =
+            ((uint64_t)creation.dwHighDateTime << 32) |
+            (uint64_t)creation.dwLowDateTime;
+        distance = thread_created >= created_100ns
+            ? thread_created - created_100ns
+            : created_100ns - thread_created;
+        if (distance > AC_KERNEL_THREAD_CREATE_TOLERANCE_100NS) {
+            return AC_THREAD_START_TID_REUSED;
+        }
+    }
+
+    start_address = ac_kernel_query_win32_start_address(thread);
+    if (start_address == 0) {
+        return AC_THREAD_START_QUERY_FAILED;
+    }
+    if (start_address_out != NULL) {
+        *start_address_out = start_address;
+    }
+    return AC_THREAD_START_RESOLVED;
+}
+
+AcThreadStartStatus ac_kernel_resolve_thread_start(
+    DWORD thread_id,
+    DWORD target_pid,
+    uint64_t created_100ns,
+    uint64_t *start_address_out,
+    DWORD *owner_pid_out)
+{
+    HANDLE thread;
+    DWORD open_error = ERROR_SUCCESS;
+    AcThreadStartStatus status;
+
+    thread = OpenThread(
+        THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION,
+        FALSE,
+        thread_id);
+    if (thread == NULL) {
+        open_error = GetLastError();
+    }
+    status = ac_kernel_classify_thread_start(
+        thread,
+        open_error,
+        target_pid,
+        created_100ns,
+        start_address_out,
+        owner_pid_out);
+    if (thread != NULL) {
+        CloseHandle(thread);
+    }
+    return status;
 }
 
 static void ac_kernel_event_path(
@@ -574,14 +701,29 @@ static void ac_kernel_client_observe_thread(
     DWORD target_pid)
 {
     AcKernelThreadObservation *observation;
+    AcThreadStartStatus status;
+    uint64_t start_address = 0;
+    DWORD owner_pid = 0;
 
     if (event->type != AC_DRIVER_EVENT_THREAD_CREATED ||
         event->process_id != (uint32_t)target_pid) {
         return;
     }
 
-    event->image_base = ac_kernel_query_thread_start(
-        event->parent_process_id);
+    /*
+     * The callback timestamp and the thread's creation time are both read
+     * from the system clock while the thread is being created, so a thread
+     * created at a different time holds a reused ID.
+     */
+    status = ac_kernel_resolve_thread_start(
+        (DWORD)event->parent_process_id,
+        target_pid,
+        event->timestamp_100ns,
+        &start_address,
+        &owner_pid);
+    event->image_base = status == AC_THREAD_START_RESOLVED
+        ? start_address
+        : 0;
     if (client->thread_observation_count >=
         AC_KERNEL_MAX_THREAD_OBSERVATIONS) {
         bool secure = false;
@@ -610,6 +752,8 @@ static void ac_kernel_client_observe_thread(
     observation->start_address = event->image_base;
     observation->thread_id = event->parent_process_id;
     observation->creator_pid = event->reserved;
+    observation->start_status = (uint32_t)status;
+    observation->observed_owner_pid = (uint32_t)owner_pid;
 }
 
 static void ac_kernel_client_observe_image(
@@ -910,6 +1054,9 @@ void ac_kernel_client_correlate_scan(
     size_t image_reported = 0;
     size_t suspicious_threads = 0;
     size_t thread_reported = 0;
+    size_t threads_unlinked = 0;
+    size_t threads_exited = 0;
+    size_t threads_reused = 0;
     const size_t observations = client != NULL
         ? client->image_observation_count
         : 0;
@@ -971,8 +1118,14 @@ void ac_kernel_client_correlate_scan(
     for (index = 0; index < thread_observations; ++index) {
         const AcKernelThreadObservation *observation =
             &client->thread_observations[index];
+        AcThreadStartStatus status =
+            (AcThreadStartStatus)observation->start_status;
 
-        if (observation->start_address != 0 &&
+        if (status == AC_THREAD_START_RESOLVED &&
+            observation->start_address == 0) {
+            status = AC_THREAD_START_QUERY_FAILED;
+        }
+        if (status == AC_THREAD_START_RESOLVED &&
             observation->start_address <= (uint64_t)UINTPTR_MAX &&
             ac_range_index_contains(
                 module_ranges,
@@ -982,30 +1135,89 @@ void ac_kernel_client_correlate_scan(
         }
 
         ++suspicious_threads;
+        if (status == AC_THREAD_START_RESOLVED) {
+            ++threads_unlinked;
+        } else if (status == AC_THREAD_START_THREAD_EXITED) {
+            ++threads_exited;
+        } else if (status == AC_THREAD_START_TID_REUSED) {
+            ++threads_reused;
+        }
         if (thread_reported < AC_KERNEL_MAX_MISMATCH_EVENTS) {
-            char details[512];
-            (void)snprintf(
-                details,
-                sizeof(details),
-                "{\"scan_id\":%" PRIu64
-                ",\"driver_sequence\":%" PRIu64
-                ",\"thread_id\":%u,\"creator_pid\":%u,"
-                "\"start_address\":\"0x%" PRIx64
-                "\",\"reason\":\"thread_start_outside_loader_modules\","
-                "\"start_address_available\":%s}",
-                scan_id,
-                observation->sequence,
-                observation->thread_id,
-                observation->creator_pid,
-                observation->start_address,
-                observation->start_address != 0 ? "true" : "false");
+            char details[640];
+            AcSeverity severity;
+            const char *event_name;
+
+            if (status == AC_THREAD_START_TID_REUSED) {
+                (void)snprintf(
+                    details,
+                    sizeof(details),
+                    "{\"scan_id\":%" PRIu64
+                    ",\"driver_sequence\":%" PRIu64
+                    ",\"thread_id\":%u,\"creator_pid\":%u,"
+                    "\"start_address\":\"0x0\","
+                    "\"reason\":\"%s\",\"reuse_evidence\":\"%s\","
+                    "\"observed_owner_pid\":%u,"
+                    "\"start_address_available\":false}",
+                    scan_id,
+                    observation->sequence,
+                    observation->thread_id,
+                    observation->creator_pid,
+                    ac_kernel_thread_start_reason(status),
+                    observation->observed_owner_pid != (uint32_t)target_pid
+                        ? "foreign_process"
+                        : "creation_time_mismatch",
+                    observation->observed_owner_pid);
+            } else {
+                (void)snprintf(
+                    details,
+                    sizeof(details),
+                    "{\"scan_id\":%" PRIu64
+                    ",\"driver_sequence\":%" PRIu64
+                    ",\"thread_id\":%u,\"creator_pid\":%u,"
+                    "\"start_address\":\"0x%" PRIx64
+                    "\",\"reason\":\"%s\","
+                    "\"start_address_available\":%s}",
+                    scan_id,
+                    observation->sequence,
+                    observation->thread_id,
+                    observation->creator_pid,
+                    status == AC_THREAD_START_RESOLVED
+                        ? observation->start_address
+                        : 0u,
+                    ac_kernel_thread_start_reason(status),
+                    status == AC_THREAD_START_RESOLVED ? "true" : "false");
+            }
+
+            /*
+             * A resolved start outside every module is evidence. A thread
+             * that exited, or whose ID now names a different thread, left
+             * nothing to inspect: that is a coverage gap recorded at info.
+             * A live thread that could not be queried stays low.
+             */
+            switch (status) {
+                case AC_THREAD_START_RESOLVED:
+                    severity = AC_SEVERITY_HIGH;
+                    event_name = "kernel_thread_start_unlinked";
+                    break;
+                case AC_THREAD_START_TID_REUSED:
+                    severity = AC_SEVERITY_INFO;
+                    event_name = "kernel_thread_start_tid_reused";
+                    break;
+                case AC_THREAD_START_THREAD_EXITED:
+                    severity = AC_SEVERITY_INFO;
+                    event_name = "kernel_thread_start_unavailable";
+                    break;
+                case AC_THREAD_START_ACCESS_DENIED:
+                case AC_THREAD_START_QUERY_FAILED:
+                default:
+                    severity = AC_SEVERITY_LOW;
+                    event_name = "kernel_thread_start_unavailable";
+                    break;
+            }
             ac_log_event(
                 logger,
-                observation->start_address != 0
-                    ? AC_SEVERITY_HIGH : AC_SEVERITY_LOW,
-                observation->start_address != 0
-                    ? "kernel_thread_start_unlinked"
-                    : "kernel_thread_start_unavailable",
+                severity,
+                event_name,
                 target_pid,
                 details);
             ++thread_reported;
@@ -1074,11 +1286,17 @@ void ac_kernel_client_correlate_scan(
             ",\"threads_observed\":%zu,"
             "\"starts_inside_loader_modules\":%zu,"
             "\"starts_suspicious_or_unavailable\":%zu,"
+            "\"starts_outside_loader_modules\":%zu,"
+            "\"threads_exited_before_query\":%zu,"
+            "\"thread_ids_reused\":%zu,"
             "\"observations_omitted\":%" PRIu64 "}",
             scan_id,
             thread_observations,
             thread_observations - suspicious_threads,
             suspicious_threads,
+            threads_unlinked,
+            threads_exited,
+            threads_reused,
             thread_omitted);
         ac_log_event(
             logger,

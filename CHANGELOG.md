@@ -9,6 +9,54 @@ that made the change.
 
 ### Changed
 
+- **The kernel driver gets static analysis.** CodeQL now also builds
+  `driver/AcTelemetry.vcxproj`, so `driver/src/driver.c` is in its results,
+  and the job fails if the driver source is missing from the CodeQL
+  database. The `windows x64 kernel driver` job builds with Code Analysis
+  for Drivers (PREfast with the WDK `DriverMustFixRules` rule set) and fails
+  on any finding
+  ([#82](https://github.com/amandykovxd/anticheat/pull/82)).
+
+### Added
+
+- Containerized demo receiver and CTest coverage for local evaluation
+  ([#80](https://github.com/amandykovxd/anticheat/pull/80)).
+
+- **Signed manifest entries can pin file size and location.** An
+  `ac-manifest-v2` entry takes optional `size=<bytes>` and
+  `path=<path relative to the application directory>` attributes. The
+  collector checks the size from file metadata before hashing and reports
+  `manifest_size_mismatch` (`high`) without reading the file, and reports an
+  authentic file loaded from another directory as `manifest_path_mismatch`
+  (`medium`), in `module_manifest_violation` and
+  `kernel_driver_manifest_violation`. Unknown attributes make the manifest
+  `malformed`; manifests without attributes are unchanged.
+  `manifest_tool.py sign` gains `--root` and `--with-size` to fill the
+  attributes from a release directory
+  ([#83](https://github.com/amandykovxd/anticheat/pull/83)).
+
+### Fixed
+
+- **A reused thread ID no longer produces a false
+  `kernel_thread_start_unlinked`.** The collector resolves a thread's start
+  address when it drains the driver queue, which can be a poll interval after
+  the thread was created. It now uses the address only when the opened thread
+  belongs to the target and was created within one second of the driver's
+  timestamp; otherwise it reports `kernel_thread_start_tid_reused` (`info`).
+  A thread that exited before the query is reported as
+  `kernel_thread_start_unavailable` at `info` with `reason`
+  `thread_exited_before_query`, instead of `low` with
+  `thread_start_outside_loader_modules`; a thread that cannot be opened
+  (`thread_query_access_denied`, `thread_query_failed`) stays `low`.
+  `kernel_thread_scan_correlation` adds `starts_outside_loader_modules`,
+  `threads_exited_before_query` and `thread_ids_reused`. The driver and the
+  IOCTL protocol are unchanged
+  ([#81](https://github.com/amandykovxd/anticheat/pull/81)).
+
+## [0.6.0] - 2026-12-09
+
+### Changed
+
 - **The Linux and macOS collectors rotate their log at 32 MiB by default**,
   like Windows. Before, the log grew without limit. Use `--max-log-bytes 0` to
   turn rotation off ([#58](https://github.com/amandykovxd/anticheat/pull/58)).
@@ -17,9 +65,18 @@ that made the change.
   ([#57](https://github.com/amandykovxd/anticheat/pull/57)).
 - All GitHub Actions are pinned to commit SHAs, and every job has a timeout
   ([#54](https://github.com/amandykovxd/anticheat/pull/54)).
+- Pushes to `main` are no longer cancelled by a later push, so the
+  build-and-test badge reflects the last finished run, and the README badges
+  track `main` only ([#59](https://github.com/amandykovxd/anticheat/pull/59)).
+- CONTRIBUTING.md states the test policy and SECURITY.md the disclosure
+  timeline: acknowledgement within 7 days, a fix and advisory within 60
+  ([#61](https://github.com/amandykovxd/anticheat/pull/61)).
 
 ### Added
 
+- A write-up of the three receiver vulnerabilities fixed in v0.5.0, on the
+  project site
+  ([#70](https://github.com/amandykovxd/anticheat/pull/70)).
 - **Drop-in engine packages and an indie quickstart.** Releases now also
   attach `anticheat-unreal-plugin.zip`, `anticheat-godot-addon.zip`,
   `anticheat-unity-package.zip` and `anticheat-unity-package.tgz` (UPM
@@ -218,6 +275,7 @@ collectors for Windows, macOS and Linux, and the delivery, supervision and
 verification tooling around them. See the
 [release notes](https://github.com/amandykovxd/anticheat/releases/tag/v0.4.0).
 
-[Unreleased]: https://github.com/amandykovxd/anticheat/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/amandykovxd/anticheat/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/amandykovxd/anticheat/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/amandykovxd/anticheat/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/amandykovxd/anticheat/releases/tag/v0.4.0

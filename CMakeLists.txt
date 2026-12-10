@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(anticheat_telemetry VERSION 0.5.0 LANGUAGES C)
+project(anticheat_telemetry VERSION 0.6.0 LANGUAGES C)
 
 function(ac_enable_warnings target)
     if(MSVC)
@@ -31,6 +31,8 @@ include(CTest)
 if(BUILD_TESTING)
     add_executable(anticheat_portable_tests tests/test_portable.c)
     target_link_libraries(anticheat_portable_tests PRIVATE anticheat_portable)
+    target_compile_definitions(anticheat_portable_tests PRIVATE
+        AC_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     ac_enable_warnings(anticheat_portable_tests)
 
     set(AC_PORTABLE_TEST_CASES
@@ -66,6 +68,8 @@ if(BUILD_TESTING)
         manifest_envelope_tamper
         manifest_envelope_validity
         manifest_envelope_malformed
+        manifest_envelope_attributes
+        manifest_envelope_entry_grammar
         jsonl_log_chain
         jsonl_log_placeholder
         jsonl_log_write_failure
@@ -122,6 +126,21 @@ if(BUILD_TESTING)
         )
         set_tests_properties(
             operations.verify_log
+            PROPERTIES
+                LABELS "operations"
+                TIMEOUT 60
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                ENVIRONMENT
+                    "PYTHONDONTWRITEBYTECODE=1;PYTHONWARNINGS=error::ResourceWarning"
+        )
+        add_test(
+            NAME operations.docker_receiver
+            COMMAND
+                ${Python3_EXECUTABLE}
+                -m unittest -v tests/test_docker_receiver.py
+        )
+        set_tests_properties(
+            operations.docker_receiver
             PROPERTIES
                 LABELS "operations"
                 TIMEOUT 60
@@ -433,6 +452,8 @@ if(BUILD_TESTING)
         kernel_registration_reason
         kernel_user_correlation
         kernel_thread_correlation
+        kernel_thread_exited_early
+        kernel_thread_tid_reused
         attestation_current_image
         attestation_nonce_binding
         attestation_invalid
@@ -445,6 +466,8 @@ if(BUILD_TESTING)
         manifest_signed_load
         manifest_signed_rejections
         manifest_integrity_violation
+        manifest_size_path
+        manifest_integrity_size_path
         threat_process_indicators
         threat_device_indicators
         threat_posture_classification
