@@ -175,8 +175,8 @@ jobs:
               Out-String |
               ConvertFrom-Json
           )
-          if ($inventory.tests.Count -ne 90) {
-            throw "Expected 90 independent tests, found $($inventory.tests.Count)"
+          if ($inventory.tests.Count -ne 91) {
+            throw "Expected 91 independent tests, found $($inventory.tests.Count)"
           }
 
       - name: Test
@@ -292,7 +292,7 @@ jobs:
       - name: Verify automated test inventory
         run: |
           count=$(ctest --preset macos-release -N | sed -n 's/^Total Tests: //p')
-          test "$count" = 50
+          test "$count" = 51
 
       - name: Install
         run: cmake --install out/build/macos --prefix out/install/macos
@@ -339,7 +339,7 @@ jobs:
       - name: Verify automated test inventory
         run: |
           count=$(ctest --test-dir out/build/linux -N | sed -n 's/^Total Tests: //p')
-          test "$count" = 49
+          test "$count" = 50
 
       - name: Test
         run: ctest --test-dir out/build/linux --output-on-failure

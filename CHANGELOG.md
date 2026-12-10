@@ -19,6 +19,9 @@ that made the change.
 
 ### Added
 
+- Containerized demo receiver and CTest coverage for local evaluation
+  ([#80](https://github.com/amandykovxd/anticheat/pull/80)).
+
 - **Signed manifest entries can pin file size and location.** An
   `ac-manifest-v2` entry takes optional `size=<bytes>` and
   `path=<path relative to the application directory>` attributes. The

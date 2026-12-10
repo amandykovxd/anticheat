@@ -19,3 +19,5 @@
 /driver/obj/
 /driver/packages/
 /CMakeUserPresets.json
+.env
+tools/docker/.env

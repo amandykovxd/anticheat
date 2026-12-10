@@ -212,14 +212,14 @@ are additionally tested with AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ### Automated test inventory
 
-Windows builds register 90 independent CTest cases: 38 portable algorithms,
+Windows builds register 91 independent CTest cases: 38 portable algorithms,
 44 Windows collector/core behaviors, 3 CLI contracts, and the transport,
 manifest-signing, log-verifier, watchdog, and engine-integration suites.
-macOS builds register 50 cases: 38 portable cases, 3 CLI contracts, one live
+macOS builds register 51 cases: 38 portable cases, 3 CLI contracts, one live
 self-scan, one suspicious-region integration test, one log-rotation
 integration test, the end-to-end demo, and the transport, manifest-signing,
 log-verifier, watchdog, and engine-integration suites.
-Linux builds register 49 cases: 38 portable cases, 3 Linux collector
+Linux builds register 50 cases: 38 portable cases, 3 Linux collector
 contracts, one suspicious-mapping test, one process-audit test, the end-to-end
 demo, and the transport, manifest-signing, log-verifier, watchdog, and
 engine-integration suites.
