@@ -9,6 +9,11 @@ that made the change.
 
 ### Changed
 
+- A `rerun-unassigned` workflow re-runs, at most twice, a CI run whose only
+  unsuccessful jobs were cancelled before getting a runner, so intermittent
+  hosted macOS capacity no longer leaves `main` red. Jobs that failed while
+  running are never re-run
+  ([#86](https://github.com/amandykovxd/anticheat/pull/86)).
 - **The kernel driver gets static analysis.** CodeQL now also builds
   `driver/AcTelemetry.vcxproj`, so `driver/src/driver.c` is in its results,
   and the job fails if the driver source is missing from the CodeQL
