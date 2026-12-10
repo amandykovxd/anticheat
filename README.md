@@ -937,6 +937,10 @@ Start with:
 - [`help wanted` tasks](https://github.com/amandykovxd/anticheat/labels/help%20wanted)
 - [Integration and design discussions](https://github.com/amandykovxd/anticheat/discussions)
 
+Thanks to everyone who has contributed:
+
+[![Contributors](https://contrib.rocks/image?repo=amandykovxd/anticheat)](https://github.com/amandykovxd/anticheat/graphs/contributors)
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
