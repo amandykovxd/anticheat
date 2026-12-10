@@ -19,9 +19,13 @@ that made the change.
 
 ### Added
 
-- Containerized demo receiver and CTest coverage for local evaluation
+- `tools/docker/compose.yml` runs the reference receiver in a container for
+  local evaluation next to a game backend: a digest-pinned, non-root image,
+  tokens from `.env`, port bound to loopback, a health check, and a
+  Dependabot entry for the base image. Thanks to
+  [@kartikbhai23](https://github.com/kartikbhai23), the project's first
+  outside contributor
   ([#80](https://github.com/amandykovxd/anticheat/pull/80)).
-
 - **Signed manifest entries can pin file size and location.** An
   `ac-manifest-v2` entry takes optional `size=<bytes>` and
   `path=<path relative to the application directory>` attributes. The
