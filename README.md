@@ -8,6 +8,18 @@
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4.svg)](#supported-configurations)
 [![Language: C11](https://img.shields.io/badge/language-C11-555555.svg)](CMakeLists.txt)
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
+  <img alt="Data flow: AcTelemetry.sys kernel callbacks, read over the versioned IOCTL ABI by the anticheat.exe collector, which writes a hash-chained JSONL log; telemetry_shipper.py delivers it to reference_receiver.py for anchoring, attestation and audit-only correlation; verify_log.py checks the log offline and session_watchdog.py supervises the endpoint processes" src="docs/assets/architecture.svg">
+</picture>
+
+![Terminal recording: tools/demo.py runs collector, shipper, receiver and verifier on macOS, then a one-field edit to the log fails verification](docs/assets/demo.gif)
+
+The recording is real output of [`tools/demo.py`](tools/demo.py) on macOS,
+followed by an edit to one logged finding that `tools/verify_log.py` rejects;
+[`docs/demo.tape`](docs/demo.tape) reproduces it with
+[VHS](https://github.com/charmbracelet/vhs).
+
 Anticheat Telemetry is a Windows process-integrity sensor with reduced-scope
 macOS and Linux collectors, composed of:
 
