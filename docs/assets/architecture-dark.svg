@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="705" viewBox="0 0 1200 705" role="img" aria-labelledby="title desc">
+  <title id="title">Anticheat Telemetry architecture</title>
+  <desc id="desc">AcTelemetry.sys kernel driver WDM callbacks feed a bounded queue read over the versioned IOCTL ABI by the anticheat.exe user-mode collector, which appends to a hash-chained JSONL log. telemetry_shipper.py tails and re-verifies the log and sends authenticated batches to reference_receiver.py, which recomputes the chain, stores remote anchors, verifies collector attestation and runs audit-only correlation rules. session_watchdog.py supervises the collector and shipper; verify_log.py checks the log offline.</desc>
+  <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9198a1"/></marker></defs>
+  <rect width="1200" height="705" rx="14" fill="#0d1117"/>
+  <text x="30" y="48" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="700" fill="#e6edf3">Anticheat Telemetry data flow</text>
+  <rect x="480" y="34" width="16" height="16" rx="3" fill="#1f1631" stroke="#a371f7" stroke-width="2"/>
+  <text x="504" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#9198a1">Windows kernel / ABI</text>
+  <rect x="668.0" y="34" width="16" height="16" rx="3" fill="#0d2140" stroke="#4493f8" stroke-width="2"/>
+  <text x="692.0" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#9198a1">endpoint user mode</text>
+  <rect x="842.0" y="34" width="16" height="16" rx="3" fill="#0e2716" stroke="#3fb950" stroke-width="2"/>
+  <text x="866.0" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#9198a1">server side</text>
+  <rect x="967.0" y="34" width="16" height="16" rx="3" fill="#161b22" stroke="#9198a1" stroke-width="2"/>
+  <text x="991.0" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#9198a1">supervision / audit</text>
+  <rect x="30" y="90" width="340" height="150" rx="10" fill="#1f1631" stroke="#a371f7" stroke-width="2"/>
+  <rect x="30" y="90" width="6" height="150" rx="3" fill="#a371f7"/>
+  <text x="50" y="120" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700" fill="#e6edf3">AcTelemetry.sys</text>
+  <text x="50" y="142" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#a371f7">optional Windows x64 kernel driver</text>
+  <text x="50" y="172" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">WDM callbacks: process, image and</text>
+  <text x="50" y="194" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">thread notify, ObRegisterCallbacks</text>
+  <text x="50" y="216" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">bounded event queue, one target PID</text>
+  <rect x="430" y="90" width="340" height="150" rx="10" fill="#1f1631" stroke="#a371f7" stroke-width="2"/>
+  <rect x="430" y="90" width="6" height="150" rx="3" fill="#a371f7"/>
+  <text x="450" y="120" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700" fill="#e6edf3">IOCTL ABI v4</text>
+  <text x="450" y="142" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#a371f7">include/ac_driver_protocol.h</text>
+  <text x="450" y="172" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">buffered IOCTLs, SYSTEM-only device</text>
+  <text x="450" y="194" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">session-bound target registration</text>
+  <text x="450" y="216" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">fixed 584-byte event records</text>
+  <rect x="830" y="90" width="340" height="150" rx="10" fill="#0d2140" stroke="#4493f8" stroke-width="2"/>
+  <rect x="830" y="90" width="6" height="150" rx="3" fill="#4493f8"/>
+  <text x="850" y="120" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700" fill="#e6edf3">anticheat.exe</text>
+  <text x="850" y="142" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#4493f8">user-mode collector (also macOS, Linux)</text>
+  <text x="850" y="172" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">module inventory</text>
+  <text x="850" y="194" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">executable-memory scanner</text>
+  <text x="850" y="216" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">de-duplication, resource budgets</text>
+  <rect x="830" y="300" width="340" height="150" rx="10" fill="#0d2140" stroke="#4493f8" stroke-width="2"/>
+  <rect x="830" y="300" width="6" height="150" rx="3" fill="#4493f8"/>
+  <text x="850" y="330" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700" fill="#e6edf3">hash-chained JSONL</text>
+  <text x="850" y="352" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#4493f8">tamper-evident local log</text>
+  <text x="850" y="382" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">chain[i] = SHA-256(chain[i-1] || body[i])</text>
+  <text x="850" y="404" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">seed in log_segment_opened</text>
+  <text x="850" y="426" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">rotated segments stay linked</text>
+  <rect x="430" y="300" width="340" height="150" rx="10" fill="#0d2140" stroke="#4493f8" stroke-width="2"/>
+  <rect x="430" y="300" width="6" height="150" rx="3" fill="#4493f8"/>
+  <text x="450" y="330" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700" fill="#e6edf3">telemetry_shipper.py</text>
+  <text x="450" y="352" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#4493f8">delivery sidecar</text>
+  <text x="450" y="382" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">re-verifies every chain link</text>
+  <text x="450" y="404" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">bounded SQLite spool</text>
+  <text x="450" y="426" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">authenticated TLS batches, heartbeats</text>
+  <rect x="30" y="300" width="340" height="150" rx="10" fill="#0e2716" stroke="#3fb950" stroke-width="2"/>
+  <rect x="30" y="300" width="6" height="150" rx="3" fill="#3fb950"/>
+  <text x="50" y="330" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700" fill="#e6edf3">reference_receiver.py</text>
+  <text x="50" y="352" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#3fb950">authenticated receiver</text>
+  <text x="50" y="382" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">recomputes chain, stores remote anchor</text>
+  <text x="50" y="404" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">challenge-bound collector attestation</text>
+  <text x="50" y="426" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">separate endpoint / operator tokens</text>
+  <rect x="30" y="510" width="340" height="150" rx="10" fill="#0e2716" stroke="#3fb950" stroke-width="2"/>
+  <rect x="30" y="510" width="6" height="150" rx="3" fill="#3fb950"/>
+  <text x="50" y="540" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700" fill="#e6edf3">correlation_rules.py</text>
+  <text x="50" y="562" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#3fb950">runs inside the receiver</text>
+  <text x="50" y="592" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">versioned, audit-only rules</text>
+  <text x="50" y="614" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">traceable decisions for your backend</text>
+  <text x="50" y="636" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">no enforcement in this project</text>
+  <rect x="430" y="510" width="340" height="150" rx="10" fill="#161b22" stroke="#9198a1" stroke-width="2" stroke-dasharray="6 5"/>
+  <rect x="430" y="510" width="6" height="150" rx="3" fill="#9198a1"/>
+  <text x="450" y="540" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700" fill="#e6edf3">session_watchdog.py</text>
+  <text x="450" y="562" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#9198a1">liveness supervisor</text>
+  <text x="450" y="592" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">process identity, restart budget</text>
+  <text x="450" y="614" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">supervises collector and shipper</text>
+  <text x="450" y="636" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">reports terminal state</text>
+  <rect x="830" y="510" width="340" height="150" rx="10" fill="#161b22" stroke="#9198a1" stroke-width="2"/>
+  <rect x="830" y="510" width="6" height="150" rx="3" fill="#9198a1"/>
+  <text x="850" y="540" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="700" fill="#e6edf3">verify_log.py</text>
+  <text x="850" y="562" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" fill="#9198a1">offline verifier</text>
+  <text x="850" y="592" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">re-derives the chain from the seed</text>
+  <text x="850" y="614" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">detects edited, reordered,</text>
+  <text x="850" y="636" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" fill="#e6edf3">removed or appended lines</text>
+  <line x1="374" y1="165" x2="422" y2="165" stroke="#9198a1" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="398.0" y="156" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198a1">events</text>
+  <line x1="774" y1="165" x2="822" y2="165" stroke="#9198a1" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="798.0" y="156" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198a1">read</text>
+  <line x1="1000.0" y1="244" x2="1000.0" y2="292" stroke="#9198a1" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="1010.0" y="275" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198a1">appends</text>
+  <line x1="826" y1="375" x2="778" y2="375" stroke="#9198a1" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="802.0" y="366" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198a1">tails</text>
+  <line x1="426" y1="375" x2="378" y2="375" stroke="#9198a1" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="402.0" y="366" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198a1">HTTPS</text>
+  <line x1="200.0" y1="454" x2="200.0" y2="502" stroke="#9198a1" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="210.0" y="485" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198a1">retained events</text>
+  <line x1="1000.0" y1="454" x2="1000.0" y2="502" stroke="#9198a1" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="1010.0" y="485" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198a1">offline check</text>
+  <line x1="600.0" y1="506" x2="600.0" y2="458" stroke="#9198a1" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#ah)"/>
+  <text x="610.0" y="485" text-anchor="start" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198a1">supervises</text>
+  <text x="30" y="691" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#9198a1">Telemetry only: no component terminates processes, modifies target memory or blocks image loads. macOS and Linux collectors run without the driver.</text>
+</svg>
