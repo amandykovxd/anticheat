@@ -156,6 +156,10 @@ Every pull request must:
 The maintainer may request splitting a pull request when independent changes
 cannot be reviewed or reverted separately.
 
+## Code formatting
+
+This repository uses EditorConfig to maintain consistent formatting across editors. Please ensure your editor supports and respects the repository's .editorconfig file.
+
 ## Issue selection
 
 Issues labeled
