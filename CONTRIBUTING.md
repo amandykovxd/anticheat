@@ -108,8 +108,10 @@ cannot be reviewed or reverted separately.
 
 ## Code formatting
 
-The repository uses EditorConfig. Make sure your editor applies the
-repository's `.editorconfig` file.
+The repository's [`.editorconfig`](.editorconfig) sets the formatting rules:
+UTF-8, LF line endings, a final newline, and spaces (4 for C, Python and
+CMake; 2 for YAML and JSON), with tabs for Godot scripts and the Unreal
+plugin. Make sure your editor applies it.
 
 ## Issue selection
 

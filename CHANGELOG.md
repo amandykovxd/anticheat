@@ -31,6 +31,13 @@ that made the change.
   [@kartikbhai23](https://github.com/kartikbhai23), the project's first
   outside contributor
   ([#80](https://github.com/amandykovxd/anticheat/pull/80)).
+- `.editorconfig` records the existing formatting rules (UTF-8, LF, final
+  newline, spaces with 4-wide indentation for C, Python and CMake and 2 for
+  YAML and JSON, tabs for Godot scripts and the Unreal plugin) and leaves
+  `.meta` files and byte-exact test fixtures untouched. Thanks to
+  [@Bloemenstraat](https://github.com/Bloemenstraat), the project's second
+  outside contributor
+  ([#88](https://github.com/amandykovxd/anticheat/pull/88)).
 - **Signed manifest entries can pin file size and location.** An
   `ac-manifest-v2` entry takes optional `size=<bytes>` and
   `path=<path relative to the application directory>` attributes. The
