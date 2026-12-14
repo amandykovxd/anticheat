@@ -28,12 +28,54 @@ target_compile_features(anticheat_portable PUBLIC c_std_11)
 ac_enable_warnings(anticheat_portable)
 
 include(CTest)
+option(AC_BUILD_FUZZERS
+    "Build the fuzz targets in fuzz/ (libFuzzer with Clang, a replay driver otherwise)"
+    OFF)
+if(BUILD_TESTING OR AC_BUILD_FUZZERS)
+    find_package(Python3 COMPONENTS Interpreter)
+endif()
+
+# The PE images the portable tests read and the fuzz_pe seed corpus. No
+# binary is checked in: tests/fixtures/pe/generate_pe_fixtures.py writes them
+# into the build tree.
+set(AC_PE_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/tests/fixtures/pe")
+set(AC_PE_FIXTURE_IMAGES
+    hostile_metadata_x64.bin
+    mingw_x64_tls.bin
+    msvc_x64_cfg_tls.bin
+    msvc_x86_safeseh_hotpatch.bin
+    pe64_imports_relocs_exports.bin
+)
+list(TRANSFORM AC_PE_FIXTURE_IMAGES PREPEND "${AC_PE_FIXTURE_DIR}/")
+if(Python3_Interpreter_FOUND)
+    add_custom_command(
+        OUTPUT ${AC_PE_FIXTURE_IMAGES}
+        COMMAND
+            ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+            ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/pe/generate_pe_fixtures.py"
+            --out-dir "${AC_PE_FIXTURE_DIR}"
+        DEPENDS tests/fixtures/pe/generate_pe_fixtures.py
+        COMMENT "Generating PE fixtures in ${AC_PE_FIXTURE_DIR}"
+        VERBATIM
+    )
+    add_custom_target(ac_pe_fixtures DEPENDS ${AC_PE_FIXTURE_IMAGES})
+elseif(BUILD_TESTING OR AC_BUILD_FUZZERS)
+    message(WARNING
+        "Python 3 not found: the PE fixtures are not generated, so the "
+        "portable.pe_* fixture tests fail and fuzz_pe has no seed corpus")
+endif()
+
 if(BUILD_TESTING)
     add_executable(anticheat_portable_tests tests/test_portable.c)
     target_link_libraries(anticheat_portable_tests PRIVATE anticheat_portable)
     target_include_directories(anticheat_portable_tests PRIVATE tests/fixtures/pe)
     target_compile_definitions(anticheat_portable_tests PRIVATE
-        AC_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+        AC_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+        AC_TEST_PE_FIXTURE_DIR="${AC_PE_FIXTURE_DIR}")
+    if(TARGET ac_pe_fixtures)
+        add_dependencies(anticheat_portable_tests ac_pe_fixtures)
+    endif()
     ac_enable_warnings(anticheat_portable_tests)
 
     set(AC_PORTABLE_TEST_CASES
@@ -96,7 +138,6 @@ if(BUILD_TESTING)
         )
     endforeach()
 
-    find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(
             NAME transport.remote_anchoring
@@ -205,9 +246,6 @@ if(BUILD_TESTING)
     endif()
 endif()
 
-option(AC_BUILD_FUZZERS
-    "Build the fuzz targets in fuzz/ (libFuzzer with Clang, a replay driver otherwise)"
-    OFF)
 if(AC_BUILD_FUZZERS)
     add_subdirectory(fuzz)
 endif()

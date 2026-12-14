@@ -30,6 +30,9 @@ for source in \
     core+=("$object")
 done
 
+# The fuzz_pe seeds are generated PE images; no binary is checked in.
+python3 tests/fixtures/pe/generate_pe_fixtures.py --out-dir "$WORK/corpus/fuzz_pe"
+
 for harness in fuzz/fuzz_*.c; do
     name="$(basename "${harness%.c}")"
     # shellcheck disable=SC2086
@@ -38,7 +41,9 @@ for harness in fuzz/fuzz_*.c; do
     # shellcheck disable=SC2086
     $CXX $CXXFLAGS "$objects/$name.o" "${core[@]}" $LIB_FUZZING_ENGINE -o "$OUT/$name"
 
-    if [ -d "fuzz/corpus/$name" ]; then
-        zip -q -j "$OUT/${name}_seed_corpus.zip" "fuzz/corpus/$name"/*
-    fi
+    for corpus in "fuzz/corpus/$name" "$WORK/corpus/$name"; do
+        if [ -d "$corpus" ]; then
+            zip -q -j "$OUT/${name}_seed_corpus.zip" "$corpus"/*
+        fi
+    done
 done

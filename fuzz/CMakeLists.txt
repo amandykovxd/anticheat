@@ -70,9 +70,17 @@ foreach(harness IN LISTS AC_FUZZ_HARNESSES)
     add_dependencies(fuzzers ${target})
 
     # Replay the seed corpus. Registered only in fuzzing builds, so the test
-    # inventory of a default build is unchanged.
-    set(corpus "${CMAKE_CURRENT_SOURCE_DIR}/corpus/${target}")
-    if(BUILD_TESTING AND EXISTS "${corpus}")
+    # inventory of a default build is unchanged. The fuzz_pe seeds are the PE
+    # images generated into the build tree (see the top-level CMakeLists.txt).
+    set(corpus)
+    if(target STREQUAL "fuzz_pe" AND TARGET ac_pe_fixtures)
+        list(APPEND corpus "${AC_PE_FIXTURE_DIR}")
+        add_dependencies(${target} ac_pe_fixtures)
+    endif()
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/corpus/${target}")
+        list(APPEND corpus "${CMAKE_CURRENT_SOURCE_DIR}/corpus/${target}")
+    endif()
+    if(BUILD_TESTING AND corpus)
         if(AC_FUZZ_LIBFUZZER)
             set(replay_arguments -runs=0)
         else()
@@ -81,7 +89,7 @@ foreach(harness IN LISTS AC_FUZZ_HARNESSES)
         string(REGEX REPLACE "^fuzz_" "" short_name "${target}")
         add_test(
             NAME "fuzz.${short_name}"
-            COMMAND ${target} ${replay_arguments} "${corpus}"
+            COMMAND ${target} ${replay_arguments} ${corpus}
         )
         set_tests_properties(
             "fuzz.${short_name}"
