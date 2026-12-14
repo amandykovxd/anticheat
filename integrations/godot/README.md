@@ -61,11 +61,11 @@ release `anticheat.exe` in `addons/anticheat_telemetry/bin/windows/` yourself.
 
 ```gdscript
 func _on_ticket_received(body: String) -> void:
-	# body comes from your own backend, after the player has logged in.
-	var ticket: Dictionary = JSON.parse_string(body)
-	AnticheatTelemetry.status_changed.connect(func(s): print("anticheat status ", s))
-	AnticheatTelemetry.collector_exited.connect(func(code, why): push_warning("anticheat exited %d: %s" % [code, why]))
-	AnticheatTelemetry.start_session(ticket)
+  # body comes from your own backend, after the player has logged in.
+  var ticket: Dictionary = JSON.parse_string(body)
+  AnticheatTelemetry.status_changed.connect(func(s): print("anticheat status ", s))
+  AnticheatTelemetry.collector_exited.connect(func(code, why): push_warning("anticheat exited %d: %s" % [code, why]))
+  AnticheatTelemetry.start_session(ticket)
 ```
 
 Start the session as soon as you have the ticket: the nonce is single-use and

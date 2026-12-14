@@ -31,11 +31,14 @@ def main() -> int:
     mprotect = libc.mprotect
     mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
     mprotect.restype = ctypes.c_int
-    if mprotect(
-        address,
-        mmap.PAGESIZE,
-        mmap.PROT_READ | mmap.PROT_EXEC,
-    ) != 0:
+    if (
+        mprotect(
+            address,
+            mmap.PAGESIZE,
+            mmap.PROT_READ | mmap.PROT_EXEC,
+        )
+        != 0
+    ):
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
 
@@ -66,11 +69,14 @@ def main() -> int:
         while not stopped and time.monotonic() < deadline:
             time.sleep(0.1)
     finally:
-        if mprotect(
-            address,
-            mmap.PAGESIZE,
-            mmap.PROT_READ | mmap.PROT_WRITE,
-        ) != 0:
+        if (
+            mprotect(
+                address,
+                mmap.PAGESIZE,
+                mmap.PROT_READ | mmap.PROT_WRITE,
+            )
+            != 0
+        ):
             return 1
         mapping.close()
     return 0

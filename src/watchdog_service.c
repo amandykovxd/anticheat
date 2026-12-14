@@ -99,7 +99,7 @@ static DWORD WINAPI ac_service_control(
 static bool ac_path_argument_valid(const wchar_t *value)
 {
     return value != NULL && value[0] != L'\0' &&
-           wcschr(value, L'"') == NULL && wcslen(value) < MAX_PATH * 4u;
+        wcschr(value, L'"') == NULL && wcslen(value) < MAX_PATH * 4u;
 }
 
 static bool ac_build_command(wchar_t *command, size_t capacity)
@@ -338,16 +338,16 @@ int wmain(int argc, wchar_t **argv)
             ac_usage(argv[0]);
             return 0;
         } else if (index + 1 < argc &&
-                   wcscmp(argv[index], L"--python") == 0) {
+                wcscmp(argv[index], L"--python") == 0) {
             g_options.python_path = argv[++index];
         } else if (index + 1 < argc &&
-                   wcscmp(argv[index], L"--watchdog") == 0) {
+                wcscmp(argv[index], L"--watchdog") == 0) {
             g_options.watchdog_path = argv[++index];
         } else if (index + 1 < argc &&
-                   wcscmp(argv[index], L"--config") == 0) {
+                wcscmp(argv[index], L"--config") == 0) {
             g_options.config_path = argv[++index];
         } else if (index + 1 < argc &&
-                   wcscmp(argv[index], L"--working-directory") == 0) {
+                wcscmp(argv[index], L"--working-directory") == 0) {
             g_options.working_directory = argv[++index];
         } else {
             ac_usage(argv[0]);

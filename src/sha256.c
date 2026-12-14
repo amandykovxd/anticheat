@@ -34,9 +34,9 @@ static void ac_sha256_compress(uint32_t state[8], const uint8_t block[AC_SHA256_
 
     for (index = 0; index < 16u; ++index) {
         w[index] = ((uint32_t)block[index * 4u] << 24) |
-                   ((uint32_t)block[index * 4u + 1u] << 16) |
-                   ((uint32_t)block[index * 4u + 2u] << 8) |
-                   (uint32_t)block[index * 4u + 3u];
+                ((uint32_t)block[index * 4u + 1u] << 16) |
+                ((uint32_t)block[index * 4u + 2u] << 8) |
+                (uint32_t)block[index * 4u + 3u];
     }
 
     for (index = 16u; index < 64u; ++index) {

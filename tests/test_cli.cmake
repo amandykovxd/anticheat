@@ -48,7 +48,7 @@ if(AC_CASE STREQUAL "version")
     endif()
     # The compiled version must match project(VERSION) in CMakeLists.txt.
     if(DEFINED AC_EXPECTED_VERSION AND
-       NOT collector_line STREQUAL "collector_version=${AC_EXPECTED_VERSION}")
+        NOT collector_line STREQUAL "collector_version=${AC_EXPECTED_VERSION}")
         message(FATAL_ERROR
             "collector reports ${collector_line}, project version is ${AC_EXPECTED_VERSION}")
     endif()

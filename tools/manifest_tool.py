@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
-
 MANIFEST_HEADER = "ac-manifest-v2"
 SIGNATURE_CONTEXT = b"ac-manifest-signature-v1\x00"
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
@@ -76,7 +75,9 @@ _BASE_X = _recover_x(_BASE_Y, 0) or 0
 _BASE = (_BASE_X, _BASE_Y, 1, _BASE_X * _BASE_Y % _P)
 
 
-def _point_add(p: tuple[int, int, int, int], q: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+def _point_add(
+    p: tuple[int, int, int, int], q: tuple[int, int, int, int]
+) -> tuple[int, int, int, int]:
     a = (p[1] - p[0]) * (q[1] - q[0]) % _P
     b = (p[1] + p[0]) * (q[1] + q[0]) % _P
     c = 2 * p[3] * q[3] * _D % _P
@@ -85,7 +86,9 @@ def _point_add(p: tuple[int, int, int, int], q: tuple[int, int, int, int]) -> tu
     return (e * f % _P, g * h % _P, f * g % _P, e * h % _P)
 
 
-def _point_mul(scalar: int, point: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+def _point_mul(
+    scalar: int, point: tuple[int, int, int, int]
+) -> tuple[int, int, int, int]:
     result = (0, 1, 1, 0)
     while scalar > 0:
         if scalar & 1:
@@ -96,7 +99,9 @@ def _point_mul(scalar: int, point: tuple[int, int, int, int]) -> tuple[int, int,
 
 
 def _point_equal(p: tuple[int, int, int, int], q: tuple[int, int, int, int]) -> bool:
-    return (p[0] * q[2] - q[0] * p[2]) % _P == 0 and (p[1] * q[2] - q[1] * p[2]) % _P == 0
+    return (p[0] * q[2] - q[0] * p[2]) % _P == 0 and (
+        p[1] * q[2] - q[1] * p[2]
+    ) % _P == 0
 
 
 def _point_compress(point: tuple[int, int, int, int]) -> bytes:
@@ -249,7 +254,9 @@ def _validate_relative_path(path: str, file_name: str) -> None:
     if (
         not path
         or len(encoded) > MAX_PATH_BYTES
-        or any(not _valid_name(segment) or segment in (".", "..") for segment in segments)
+        or any(
+            not _valid_name(segment) or segment in (".", "..") for segment in segments
+        )
         or segments[-1] != file_name
     ):
         raise ManifestError("malformed", f"invalid manifest path: {path!r}")
@@ -282,7 +289,9 @@ def parse_entry_line(line: str) -> ManifestEntry:
     if attributes and attributes[0].startswith("path="):
         path = attributes.pop(0)[5:]
     if attributes:
-        raise ManifestError("malformed", f"unknown or misplaced entry attribute in {line!r}")
+        raise ManifestError(
+            "malformed", f"unknown or misplaced entry attribute in {line!r}"
+        )
     return ManifestEntry(parts[0], parts[1], parts[2], size, path)
 
 
@@ -322,7 +331,9 @@ def render_body(
     if not 1 <= sequence <= MAX_SEQUENCE:
         raise ManifestError("malformed", "sequence must be between 1 and 2^63-1")
     if not 0 <= not_before < not_after <= MAX_TIMESTAMP:
-        raise ManifestError("malformed", "validity window must satisfy not-before < not-after")
+        raise ManifestError(
+            "malformed", "validity window must satisfy not-before < not-after"
+        )
     _validate_entries(entries)
     lines = [
         MANIFEST_HEADER,
@@ -373,7 +384,9 @@ def parse_and_verify(
     public_key = keys.get(signer)
     if public_key is None:
         raise ManifestError("unknown_key", f"manifest key {signer} is not trusted")
-    if not ed25519_verify(public_key, SIGNATURE_CONTEXT + body, bytes.fromhex(fields[3].decode("ascii"))):
+    if not ed25519_verify(
+        public_key, SIGNATURE_CONTEXT + body, bytes.fromhex(fields[3].decode("ascii"))
+    ):
         raise ManifestError("bad_signature", "manifest signature is invalid")
 
     try:
@@ -398,14 +411,19 @@ def parse_and_verify(
     not_before = _parse_decimal(values[3], "not-before", MAX_TIMESTAMP)
     not_after = _parse_decimal(values[4], "not-after", MAX_TIMESTAMP)
     # Re-rendering proves the body is in the single canonical form.
-    if render_body(application, build_id, sequence, not_before, not_after, entries) != body:
+    if (
+        render_body(application, build_id, sequence, not_before, not_after, entries)
+        != body
+    ):
         raise ManifestError("malformed", "manifest body is not canonical")
     if now < not_before:
         raise ManifestError("not_yet_valid", "manifest is not yet valid")
     if now >= not_after:
         raise ManifestError("expired", "manifest has expired")
     if sequence < minimum_sequence:
-        raise ManifestError("rollback", "manifest sequence is below the accepted minimum")
+        raise ManifestError(
+            "rollback", "manifest sequence is below the accepted minimum"
+        )
     return SignedManifest(
         application,
         build_id,
@@ -431,7 +449,13 @@ def read_entries(path: Path) -> list[ManifestEntry]:
             continue
         entry = parse_entry_line(" ".join(line.split()))
         entries.append(
-            ManifestEntry(entry.kind, entry.sha256.lower(), entry.file_name, entry.size, entry.path)
+            ManifestEntry(
+                entry.kind,
+                entry.sha256.lower(),
+                entry.file_name,
+                entry.size,
+                entry.path,
+            )
         )
     return entries
 
@@ -480,9 +504,12 @@ def annotate_entries(
             unresolved.append(entry.file_name)
             continue
         if len(candidates) > 1:
-            listed = ", ".join(str(candidate.relative_to(root)) for candidate in candidates)
+            listed = ", ".join(
+                str(candidate.relative_to(root)) for candidate in candidates
+            )
             raise ManifestError(
-                "entry_resolution", f"{entry.file_name} is ambiguous under --root: {listed}"
+                "entry_resolution",
+                f"{entry.file_name} is ambiguous under --root: {listed}",
             )
         location = candidates[0]
         if _file_sha256(location) != entry.sha256:
@@ -496,13 +523,17 @@ def annotate_entries(
         size = location.stat().st_size if with_size else entry.size
         if entry.path is not None and entry.path != relative:
             raise ManifestError(
-                "entry_resolution", f"{entry.file_name}: path={entry.path} but found {relative}"
+                "entry_resolution",
+                f"{entry.file_name}: path={entry.path} but found {relative}",
             )
         if entry.size is not None and size != entry.size:
             raise ManifestError(
-                "entry_resolution", f"{entry.file_name}: size={entry.size} but found {size}"
+                "entry_resolution",
+                f"{entry.file_name}: size={entry.size} but found {size}",
             )
-        annotated.append(ManifestEntry(entry.kind, entry.sha256, entry.file_name, size, relative))
+        annotated.append(
+            ManifestEntry(entry.kind, entry.sha256, entry.file_name, size, relative)
+        )
     return annotated, unresolved
 
 
@@ -539,7 +570,9 @@ def _command_keygen(arguments: argparse.Namespace) -> int:
 
 def _command_sign(arguments: argparse.Namespace) -> int:
     seed = _read_hex_file(arguments.private_key, 32)
-    not_before = int(time.time()) if arguments.not_before is None else arguments.not_before
+    not_before = (
+        int(time.time()) if arguments.not_before is None else arguments.not_before
+    )
     entries = read_entries(arguments.entries)
     unresolved: list[str] | None = None
     if arguments.root is not None:

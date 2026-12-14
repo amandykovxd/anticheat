@@ -23,10 +23,10 @@ typedef enum AcManifestMatch {
 } AcManifestMatch;
 
 /*
- * `relative_path` is the entry's path= attribute with '/' replaced by '\',
- * relative to the application directory (the directory that contains the
- * target's main executable). Empty when the entry has no path constraint.
- */
+* `relative_path` is the entry's path= attribute with '/' replaced by '\',
+* relative to the application directory (the directory that contains the
+* target's main executable). Empty when the entry has no path constraint.
+*/
 typedef struct AcManifestEntry {
     wchar_t file_name[260];
     wchar_t relative_path[AC_MANIFEST_ENVELOPE_PATH_SIZE];
@@ -48,10 +48,10 @@ typedef struct AcManifest {
 } AcManifest;
 
 /*
- * Trust inputs supplied by the launcher or control plane. A signed manifest
- * requires at least one public key; the optional hash pin is checked in
- * addition to the signature. `now_unix` is the caller's wall clock.
- */
+* Trust inputs supplied by the launcher or control plane. A signed manifest
+* requires at least one public key; the optional hash pin is checked in
+* addition to the signature. `now_unix` is the caller's wall clock.
+*/
 typedef struct AcManifestTrust {
     const wchar_t *expected_sha256;
     const uint8_t (*public_keys)[AC_ED25519_PUBLIC_KEY_SIZE];
@@ -78,11 +78,11 @@ const AcManifestEntry *ac_manifest_lookup(
     const wchar_t *path);
 
 /*
- * Pre-hash check from file metadata: AC_MANIFEST_SIZE_MISMATCH when the entry
- * has a size= constraint that `file_size` violates, AC_MANIFEST_NOT_LISTED
- * when no entry names the file, and AC_MANIFEST_AUTHORIZED otherwise (the
- * size alone does not authorize the file; call ac_manifest_match next).
- */
+* Pre-hash check from file metadata: AC_MANIFEST_SIZE_MISMATCH when the entry
+* has a size= constraint that `file_size` violates, AC_MANIFEST_NOT_LISTED
+* when no entry names the file, and AC_MANIFEST_AUTHORIZED otherwise (the
+* size alone does not authorize the file; call ac_manifest_match next).
+*/
 AcManifestMatch ac_manifest_match_size(
     const AcManifest *manifest,
     AcManifestKind kind,
@@ -90,12 +90,12 @@ AcManifestMatch ac_manifest_match_size(
     uint64_t file_size);
 
 /*
- * Full check of a loaded file, in this order: listed by base name, size,
- * SHA-256, then location. `application_root` is the directory of the
- * target's main executable; when it is NULL an entry with a path= constraint
- * fails closed with AC_MANIFEST_PATH_MISMATCH. Paths compare
- * case-insensitively, as Windows does.
- */
+* Full check of a loaded file, in this order: listed by base name, size,
+* SHA-256, then location. `application_root` is the directory of the
+* target's main executable; when it is NULL an entry with a path= constraint
+* fails closed with AC_MANIFEST_PATH_MISMATCH. Paths compare
+* case-insensitively, as Windows does.
+*/
 AcManifestMatch ac_manifest_match(
     const AcManifest *manifest,
     AcManifestKind kind,

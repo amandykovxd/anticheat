@@ -1,35 +1,35 @@
 /*
- * Fuzzes ac_manifest_envelope_verify, the parser for signed allow-list
- * manifests (ac-manifest-v2) that the collector loads from disk.
- *
- * The signature is checked before the body is interpreted, so random bytes
- * would never get past it. Byte 0 therefore selects a mode:
- *  - bit 0 set ("signed"): the remaining bytes are a manifest body; the
- *    harness signs it with the test key and appends the trailer, so every
- *    input reaches the body parser;
- *  - bit 0 clear ("raw"): the remaining bytes are a whole document, which
- *    exercises the trailer and signature parsing.
- * Bits 1-7 name the entry the callback rejects (127: none).
- *
- * Invariants:
- *  - a document the harness signed is never reported as an unknown key or a
- *    bad signature;
- *  - an accepted document has a valid header (application charset, 64-digit
- *    build id, validity window around "now", sequence at the rollback floor)
- *    and delivered exactly entry_count entries;
- *  - every delivered file name is 1..259 bytes of well-formed UTF-8 with no
- *    control character, space or path separator;
- *  - a delivered size= is at most 2^63 - 1 and is zero when absent;
- *  - a delivered path= is 1..259 bytes of the same alphabet plus '/', has no
- *    empty, "." or ".." segment (so it is never absolute), and its last
- *    segment equals the file name byte for byte;
- *  - every parsed entry re-renders into a line that parses back to the same
- *    entry, so the line form is canonical; the bytes after the mode byte are
- *    also parsed as a lone entry line under the same invariants;
- *  - the callback's refusal ends verification with ENTRY_REJECTED at once;
- *  - a failed verification leaves the output envelope zeroed;
- *  - the same document is never accepted under an unrelated key.
- */
+* Fuzzes ac_manifest_envelope_verify, the parser for signed allow-list
+* manifests (ac-manifest-v2) that the collector loads from disk.
+*
+* The signature is checked before the body is interpreted, so random bytes
+* would never get past it. Byte 0 therefore selects a mode:
+*  - bit 0 set ("signed"): the remaining bytes are a manifest body; the
+*    harness signs it with the test key and appends the trailer, so every
+*    input reaches the body parser;
+*  - bit 0 clear ("raw"): the remaining bytes are a whole document, which
+*    exercises the trailer and signature parsing.
+* Bits 1-7 name the entry the callback rejects (127: none).
+*
+* Invariants:
+*  - a document the harness signed is never reported as an unknown key or a
+*    bad signature;
+*  - an accepted document has a valid header (application charset, 64-digit
+*    build id, validity window around "now", sequence at the rollback floor)
+*    and delivered exactly entry_count entries;
+*  - every delivered file name is 1..259 bytes of well-formed UTF-8 with no
+*    control character, space or path separator;
+*  - a delivered size= is at most 2^63 - 1 and is zero when absent;
+*  - a delivered path= is 1..259 bytes of the same alphabet plus '/', has no
+*    empty, "." or ".." segment (so it is never absolute), and its last
+*    segment equals the file name byte for byte;
+*  - every parsed entry re-renders into a line that parses back to the same
+*    entry, so the line form is canonical; the bytes after the mode byte are
+*    also parsed as a lone entry line under the same invariants;
+*  - the callback's refusal ends verification with ENTRY_REJECTED at once;
+*  - a failed verification leaves the output envelope zeroed;
+*  - the same document is never accepted under an unrelated key.
+*/
 
 #include "ed25519_sign.h"
 #include "fuzz_common.h"
@@ -114,21 +114,21 @@ static size_t ac_fuzz_render_entry(
 }
 
 /*
- * Invariants of every parsed entry: the attribute grammar holds, and the
- * entry re-renders into a line that parses back to the same entry (the line
- * form is canonical, as tools/manifest_tool.py requires).
- */
+* Invariants of every parsed entry: the attribute grammar holds, and the
+* entry re-renders into a line that parses back to the same entry (the line
+* form is canonical, as tools/manifest_tool.py requires).
+*/
 static void ac_fuzz_check_entry(const AcManifestEnvelopeEntry *entry)
 {
     const size_t name_length = strlen(entry->file_name);
     const size_t path_length = strlen(entry->path);
     char line[7u + 64u + 1u + AC_MANIFEST_ENVELOPE_FILE_NAME_SIZE + 26u +
-              6u + AC_MANIFEST_ENVELOPE_PATH_SIZE];
+            6u + AC_MANIFEST_ENVELOPE_PATH_SIZE];
     AcManifestEnvelopeEntry reparsed;
     size_t line_length;
 
     AC_FUZZ_CHECK(entry->kind == AC_MANIFEST_ENVELOPE_MODULE ||
-                  entry->kind == AC_MANIFEST_ENVELOPE_DRIVER);
+                entry->kind == AC_MANIFEST_ENVELOPE_DRIVER);
     AC_FUZZ_CHECK(name_length >= 1u && name_length < AC_MANIFEST_ENVELOPE_FILE_NAME_SIZE);
     ac_fuzz_check_name_bytes(entry->file_name, name_length, false);
 
@@ -152,7 +152,7 @@ static void ac_fuzz_check_entry(const AcManifestEnvelopeEntry *entry)
             AC_FUZZ_CHECK(!(segment_length == 2u && segment[0] == '.' && segment[1] == '.'));
             if (slash == NULL) {
                 AC_FUZZ_CHECK(segment_length == name_length &&
-                              memcmp(segment, entry->file_name, name_length) == 0);
+                            memcmp(segment, entry->file_name, name_length) == 0);
                 break;
             }
             segment = slash + 1;
@@ -190,7 +190,7 @@ static bool ac_fuzz_lower_hex(const char *text, size_t length)
 
     for (index = 0; index < length; ++index) {
         if (!((text[index] >= '0' && text[index] <= '9') ||
-              (text[index] >= 'a' && text[index] <= 'f'))) {
+            (text[index] >= 'a' && text[index] <= 'f'))) {
             return false;
         }
     }
@@ -211,7 +211,7 @@ static void ac_fuzz_check_envelope(
     }
     if (status != AC_MANIFEST_ENVELOPE_OK) {
         AC_FUZZ_CHECK(envelope->entry_count == 0 && envelope->sequence == 0 &&
-                      envelope->application[0] == '\0');
+                    envelope->application[0] == '\0');
         return;
     }
 
@@ -231,8 +231,8 @@ static void ac_fuzz_check_envelope(
         for (index = 0; index < length; ++index) {
             const char value = envelope->application[index];
             AC_FUZZ_CHECK((value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z') ||
-                          (value >= '0' && value <= '9') ||
-                          value == '.' || value == '_' || value == '-');
+                        (value >= '0' && value <= '9') ||
+                        value == '.' || value == '_' || value == '-');
         }
     }
 }
@@ -278,7 +278,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             ac_fuzz_check_entry(&entry);
         } else {
             AC_FUZZ_CHECK(entry.file_name[0] == '\0' && !entry.has_size &&
-                          entry.path[0] == '\0');
+                        entry.path[0] == '\0');
         }
     }
 
@@ -311,11 +311,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
         trailer[163] = '\n';
         /* The verifier sees our trailer as the last line only if the body
-           ends with a newline and the document has no CR or NUL. */
+        ends with a newline and the document has no CR or NUL. */
         well_formed_trailer = body_size != 0 && body[body_size - 1u] == '\n' &&
-                              memchr(body, '\r', body_size) == NULL &&
-                              memchr(body, '\0', body_size) == NULL &&
-                              document_size <= AC_MANIFEST_ENVELOPE_MAX_BYTES;
+                            memchr(body, '\r', body_size) == NULL &&
+                            memchr(body, '\0', body_size) == NULL &&
+                            document_size <= AC_MANIFEST_ENVELOPE_MAX_BYTES;
     } else {
         document_size = size - 1u;
         document = (uint8_t *)malloc(document_size == 0 ? 1u : document_size);
@@ -347,8 +347,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     status = ac_manifest_envelope_verify(
         document, document_size, &trust, &envelope, ac_fuzz_entry, &sink);
     AC_FUZZ_CHECK(status == AC_MANIFEST_ENVELOPE_MALFORMED ||
-                  status == AC_MANIFEST_ENVELOPE_UNKNOWN_KEY ||
-                  status == AC_MANIFEST_ENVELOPE_BAD_SIGNATURE);
+                status == AC_MANIFEST_ENVELOPE_UNKNOWN_KEY ||
+                status == AC_MANIFEST_ENVELOPE_BAD_SIGNATURE);
     AC_FUZZ_CHECK(sink.delivered == 0 && !sink.stopped);
 
     /* Degenerate trust inputs are refused before any parsing. */

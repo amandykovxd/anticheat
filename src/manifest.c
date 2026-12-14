@@ -60,8 +60,8 @@ static bool ac_manifest_expected_pin(
     for (index = 0; index < AC_SHA256_HEX_SIZE - 1u; ++index) {
         const wchar_t value = expected[index];
         if (!((value >= L'0' && value <= L'9') ||
-              (value >= L'a' && value <= L'f') ||
-              (value >= L'A' && value <= L'F'))) {
+            (value >= L'a' && value <= L'f') ||
+            (value >= L'A' && value <= L'F'))) {
             return false;
         }
         pin[index] = (char)value;
@@ -128,10 +128,10 @@ static const wchar_t *ac_manifest_base_name(const wchar_t *path)
 }
 
 /*
- * `relative_path_utf8` is NULL or empty when the entry has no path
- * constraint; the envelope parser has already rejected '\', ':', empty, "."
- * and ".." segments, so replacing '/' with '\' yields a relative Win32 path.
- */
+* `relative_path_utf8` is NULL or empty when the entry has no path
+* constraint; the envelope parser has already rejected '\', ':', empty, "."
+* and ".." segments, so replacing '/' with '\' yields a relative Win32 path.
+*/
 static bool ac_manifest_push(
     AcManifest *manifest,
     AcManifestKind kind,
@@ -151,8 +151,8 @@ static bool ac_manifest_push(
         strchr(file_name_utf8, '\\') != NULL ||
         strchr(file_name_utf8, ':') != NULL ||
         (relative_path_utf8 != NULL &&
-         (strchr(relative_path_utf8, '\\') != NULL ||
-          strchr(relative_path_utf8, ':') != NULL))) {
+        (strchr(relative_path_utf8, '\\') != NULL ||
+        strchr(relative_path_utf8, ':') != NULL))) {
         return false;
     }
 
@@ -419,7 +419,7 @@ bool ac_manifest_load_signed(
         trust->public_keys == NULL || trust->public_key_count == 0 ||
         trust->public_key_count > AC_MANIFEST_ENVELOPE_MAX_KEYS ||
         (trust->expected_sha256 != NULL &&
-         !ac_manifest_expected_pin(trust->expected_sha256, expected))) {
+        !ac_manifest_expected_pin(trust->expected_sha256, expected))) {
         manifest->rejection_reason = "invalid_trust_configuration";
         SetLastError(ERROR_INVALID_DATA);
         return false;
@@ -493,11 +493,11 @@ const AcManifestEntry *ac_manifest_lookup(
 }
 
 /*
- * True when `path` is exactly `application_root` + '\' + the entry's
- * relative path. The comparison is by component text only: the root is the
- * collector's own view of the target's image directory, so both sides come
- * from the same loader-reported path form.
- */
+* True when `path` is exactly `application_root` + '\' + the entry's
+* relative path. The comparison is by component text only: the root is the
+* collector's own view of the target's image directory, so both sides come
+* from the same loader-reported path form.
+*/
 static bool ac_manifest_path_matches(
     const AcManifestEntry *entry,
     const wchar_t *application_root,
@@ -513,7 +513,7 @@ static bool ac_manifest_path_matches(
     }
     root_length = wcslen(application_root);
     while (root_length != 0 &&
-           (application_root[root_length - 1u] == L'\\' ||
+        (application_root[root_length - 1u] == L'\\' ||
             application_root[root_length - 1u] == L'/')) {
         --root_length;
     }

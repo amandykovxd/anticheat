@@ -13,7 +13,7 @@
 /* ,"chain":"<64 hex>"} plus a terminator, with headroom. */
 #define AC_JSONL_SUFFIX_CAPACITY 128u
 /* Large enough for the record header, a 255-byte escaped event name and the
- * placeholder details, so an oversized record never leaves a sequence gap. */
+* placeholder details, so an oversized record never leaves a sequence gap. */
 #define AC_JSONL_MIN_BODY_CAPACITY 1024u
 /* ".<generation>" for any unsigned int, plus a terminator. */
 #define AC_JSONL_SUFFIX_DIGITS 16u
@@ -39,12 +39,12 @@ static bool ac_jsonl_reopen(AcJsonlLogger *logger, const char *mode)
 }
 
 /*
- * Shifts <path>.N-1 to <path>.N, the active file to <path>.1 and opens a new
- * active file. The renames keep each file's identity, which is how
- * telemetry_shipper.py follows a cursor into a rotated generation. Returns
- * false when the active file could not be moved aside; it is then reopened
- * for appending so that no retained record is truncated.
- */
+* Shifts <path>.N-1 to <path>.N, the active file to <path>.1 and opens a new
+* active file. The renames keep each file's identity, which is how
+* telemetry_shipper.py follows a cursor into a rotated generation. Returns
+* false when the active file could not be moved aside; it is then reopened
+* for appending so that no retained record is truncated.
+*/
 static bool ac_jsonl_rotate(AcJsonlLogger *logger)
 {
     const size_t capacity = strlen(logger->path) + AC_JSONL_SUFFIX_DIGITS;
@@ -97,8 +97,8 @@ static void ac_jsonl_write(AcJsonlLogger *logger, const char *line, size_t lengt
     if (logger->file == NULL) {
         ++logger->write_failures;
     } else if (fwrite(line, 1u, length, logger->file) != length ||
-               fputc('\n', logger->file) == EOF ||
-               fflush(logger->file) != 0) {
+            fputc('\n', logger->file) == EOF ||
+            fflush(logger->file) != 0) {
         ++logger->write_failures;
         clearerr(logger->file);
     } else {

@@ -237,12 +237,12 @@ bool ac_query_runtime_kernel_posture(AcRuntimeKernelPosture *posture)
 bool ac_runtime_kernel_posture_secure(const AcRuntimeKernelPosture *posture)
 {
     return posture != NULL &&
-           posture->query_complete &&
-           posture->secure_boot == AC_CONFIGURED_ENABLED &&
-           posture->code_integrity_enabled &&
-           posture->hvci_kernel_enforced &&
-           !posture->test_signing_allowed &&
-           !posture->debug_mode_enabled;
+        posture->query_complete &&
+        posture->secure_boot == AC_CONFIGURED_ENABLED &&
+        posture->code_integrity_enabled &&
+        posture->hvci_kernel_enforced &&
+        !posture->test_signing_allowed &&
+        !posture->debug_mode_enabled;
 }
 
 void ac_log_runtime_kernel_posture(
@@ -289,10 +289,10 @@ bool ac_overlay_features_suspicious(const AcOverlayFeatures *features)
     }
 
     return features->topmost &&
-           features->transparent &&
-           features->overlap_per_mille >= AC_OVERLAY_MIN_OVERLAP_PER_MILLE &&
-           (features->layered || features->no_activate) &&
-           (features->ui_access || features->capture_excluded);
+        features->transparent &&
+        features->overlap_per_mille >= AC_OVERLAY_MIN_OVERLAP_PER_MILLE &&
+        (features->layered || features->no_activate) &&
+        (features->ui_access || features->capture_excluded);
 }
 
 bool ac_threat_sensor_init(AcThreatSensor *sensor, uint64_t repeat_interval_ms)
@@ -355,10 +355,10 @@ void ac_threat_sensor_report_posture(
     (void)snprintf(
         details,
         sizeof(details),
-        "{\"configured_vulnerable_driver_blocklist\":\"%s\"," 
-        "\"configured_hvci\":\"%s\",\"configured_vbs\":\"%s\"," 
-        "\"configured_run_as_ppl\":\"%s\",\"source\":\"registry\"," 
-        "\"source_trust\":\"untrusted_user_mode\"," 
+        "{\"configured_vulnerable_driver_blocklist\":\"%s\","
+        "\"configured_hvci\":\"%s\",\"configured_vbs\":\"%s\","
+        "\"configured_run_as_ppl\":\"%s\",\"source\":\"registry\","
+        "\"source_trust\":\"untrusted_user_mode\","
         "\"verdict\":\"telemetry_only\"}",
         ac_configured_state_name(blocklist),
         ac_configured_state_name(hvci),
@@ -387,10 +387,10 @@ static bool ac_normalize_driver_path(
         const UINT length = GetWindowsDirectoryW(
             windows_directory,
             (UINT)(sizeof(windows_directory) /
-                   sizeof(windows_directory[0])));
+                sizeof(windows_directory[0])));
         if (length == 0 || length >=
             (UINT)(sizeof(windows_directory) /
-                   sizeof(windows_directory[0]))) {
+                sizeof(windows_directory[0]))) {
             return false;
         }
         return swprintf_s(
@@ -495,7 +495,7 @@ void ac_threat_sensor_report_driver_snapshot(
                 buffers->kernel_path);
         }
         /* A size= constraint is decided from file metadata first; a driver
-           that violates it is reported without reading the file. */
+        that violates it is reported without reading the file. */
         if (manifest != NULL && manifest->trusted &&
             ac_driver_file_size(buffers->file_path, &file_size)) {
             size_match = ac_manifest_match_size(
@@ -697,10 +697,10 @@ static bool ac_emit_indicator(
     (void)snprintf(
         details,
         sizeof(details),
-        "{\"indicator_set\":\"%s\",\"category\":\"%s\"," 
-        "\"indicator\":\"%s\",\"observed_name\":\"%s\"," 
-        "\"observed_pid\":%lu,\"first_seen\":%s," 
-        "\"occurrences\":%" PRIu64 ",\"source_trust\":\"untrusted_user_mode\"," 
+        "{\"indicator_set\":\"%s\",\"category\":\"%s\","
+        "\"indicator\":\"%s\",\"observed_name\":\"%s\","
+        "\"observed_pid\":%lu,\"first_seen\":%s,"
+        "\"occurrences\":%" PRIu64 ",\"source_trust\":\"untrusted_user_mode\","
         "\"verdict\":\"signal_only\"}",
         AC_THREAT_INDICATOR_SET,
         category,
@@ -849,10 +849,10 @@ static bool ac_unicode_string_equals(
     }
     expected_length = wcslen(expected);
     return value->Length == expected_length * sizeof(wchar_t) &&
-           _wcsnicmp(
-               value->Buffer,
-               expected,
-               expected_length) == 0;
+        _wcsnicmp(
+            value->Buffer,
+            expected,
+            expected_length) == 0;
 }
 
 static void ac_scan_native_device_indicators(
@@ -1133,11 +1133,11 @@ static BOOL CALLBACK ac_find_overlay_candidate(HWND window, LPARAM parameter)
     (void)snprintf(
         details,
         sizeof(details),
-        "{\"owner_pid\":%lu,\"target_pid\":%lu," 
-        "\"topmost\":%s,\"transparent\":%s,\"layered\":%s," 
-        "\"no_activate\":%s,\"ui_access\":%s," 
-        "\"capture_excluded\":%s,\"overlap_per_mille\":%u," 
-        "\"source_trust\":\"untrusted_user_mode\"," 
+        "{\"owner_pid\":%lu,\"target_pid\":%lu,"
+        "\"topmost\":%s,\"transparent\":%s,\"layered\":%s,"
+        "\"no_activate\":%s,\"ui_access\":%s,"
+        "\"capture_excluded\":%s,\"overlap_per_mille\":%u,"
+        "\"source_trust\":\"untrusted_user_mode\","
         "\"verdict\":\"signal_only\"}",
         (unsigned long)owner_pid,
         (unsigned long)search->target_pid,
@@ -1302,16 +1302,16 @@ void ac_threat_sensor_scan(
     (void)snprintf(
         details,
         sizeof(details),
-        "{\"scan_id\":%" PRIu64 ",\"processes_visited\":%zu," 
+        "{\"scan_id\":%" PRIu64 ",\"processes_visited\":%zu,"
         "\"device_names_visited\":%zu,"
         "\"native_device_names_visited\":%zu,\"windows_visited\":%zu,"
         "\"indicators_observed\":%zu,\"overlay_candidates\":%zu,"
         "\"indirect_dispatch_candidates\":%zu,"
-        "\"events_emitted\":%zu,\"events_suppressed\":%zu," 
-        "\"process_inventory_complete\":%s," 
-        "\"device_inventory_complete\":%s," 
+        "\"events_emitted\":%zu,\"events_suppressed\":%zu,"
+        "\"process_inventory_complete\":%s,"
+        "\"device_inventory_complete\":%s,"
         "\"native_device_inventory_complete\":%s,"
-        "\"window_inventory_complete\":%s," 
+        "\"window_inventory_complete\":%s,"
         "\"source_trust\":\"untrusted_user_mode\"}",
         scan_id,
         stats.processes_visited,

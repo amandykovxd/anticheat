@@ -1,17 +1,17 @@
 /*
- * Fuzzes the PE parser with the call sequence the integrity baseline and the
- * attestation report use on module files read from disk (integrity.c,
- * attestation.c): parse, mask the import tables, materialize every section
- * into a buffer of exactly its virtual size, apply base relocations, then
- * mask and zero. Running it under ASan proves no step reads outside the file
- * or writes outside the section buffer.
- *
- * Invariants:
- *  - every RVA the parser translates maps to an offset inside the file;
- *  - every IAT slot reported by ac_pe_for_each_iat_slot is readable;
- *  - an export table reported as present lies inside SizeOfImage;
- *  - after ac_pe_mask_zero every masked byte of a section is zero.
- */
+* Fuzzes the PE parser with the call sequence the integrity baseline and the
+* attestation report use on module files read from disk (integrity.c,
+* attestation.c): parse, mask the import tables, materialize every section
+* into a buffer of exactly its virtual size, apply base relocations, then
+* mask and zero. Running it under ASan proves no step reads outside the file
+* or writes outside the section buffer.
+*
+* Invariants:
+*  - every RVA the parser translates maps to an offset inside the file;
+*  - every IAT slot reported by ac_pe_for_each_iat_slot is readable;
+*  - an export table reported as present lies inside SizeOfImage;
+*  - after ac_pe_mask_zero every masked byte of a section is zero.
+*/
 
 #include "fuzz_common.h"
 #include "pe.h"
@@ -74,8 +74,8 @@ static void ac_fuzz_check_zeroed(
             AC_FUZZ_CHECK(ac_pe_mask_covers(mask, (uint32_t)start));
         }
         for (byte = start > window_rva ? start : window_rva;
-             byte < end && byte < window_end;
-             ++byte) {
+            byte < end && byte < window_end;
+            ++byte) {
             AC_FUZZ_CHECK(buffer[byte - window_rva] == 0);
         }
     }

@@ -5,10 +5,10 @@ Takes the staged x64 collector package (the `anticheat-x64` build artifact:
 bin/anticheat.exe, tools/telemetry_shipper.py, tools/transport_common.py and
 attestation-digest.txt) and the examples in integrations/, and writes:
 
-  anticheat-unreal-plugin.zip   AnticheatTelemetry/ (drop into <Project>/Plugins/)
-  anticheat-godot-addon.zip     addons/anticheat_telemetry/ (extract into the project)
-  anticheat-unity-package.zip   io.github.amandykovxd.anticheat-telemetry/ (into Packages/)
-  anticheat-unity-package.tgz   package/... (UPM "Add package from tarball")
+anticheat-unreal-plugin.zip   AnticheatTelemetry/ (drop into <Project>/Plugins/)
+anticheat-godot-addon.zip     addons/anticheat_telemetry/ (extract into the project)
+anticheat-unity-package.zip   io.github.amandykovxd.anticheat-telemetry/ (into Packages/)
+anticheat-unity-package.tgz   package/... (UPM "Add package from tarball")
 
 Each engine's example code looks for the collector at the path this script
 puts it, and tests/test_integrations.py checks that they agree. After writing
@@ -93,7 +93,11 @@ def _collector_files(collector_dir: Path) -> Dict[str, bytes]:
         for line in files["attestation-digest.txt"].decode("ascii").splitlines()
         if "=" in line
     )
-    for key in ("collector_version", "collector_file_sha256", "collector_expected_mapped_sha256"):
+    for key in (
+        "collector_version",
+        "collector_file_sha256",
+        "collector_expected_mapped_sha256",
+    ):
         if key not in identity:
             raise PackagingError(f"attestation-digest.txt has no {key}")
     if identity["collector_file_sha256"] != digest:
@@ -124,7 +128,9 @@ def _stamp_json_version(text: bytes, key: str, version: str, indent: str) -> byt
     if key not in document:
         raise PackagingError(f"manifest has no {key!r}")
     document[key] = version
-    return (json.dumps(document, indent=indent, ensure_ascii=False) + "\n").encode("utf-8")
+    return (json.dumps(document, indent=indent, ensure_ascii=False) + "\n").encode(
+        "utf-8"
+    )
 
 
 def unreal_entries(collector: Dict[str, bytes], version: str) -> Entries:
@@ -133,11 +139,15 @@ def unreal_entries(collector: Dict[str, bytes], version: str) -> Entries:
     for relative, path in _files_under(source):
         entries[f"AnticheatTelemetry/{relative}"] = path.read_bytes()
     manifest = "AnticheatTelemetry/AnticheatTelemetry.uplugin"
-    entries[manifest] = _stamp_json_version(entries[manifest], "VersionName", version, "\t")
+    entries[manifest] = _stamp_json_version(
+        entries[manifest], "VersionName", version, "\t"
+    )
     for relative, content in collector.items():
         entries[f"AnticheatTelemetry/{UNREAL_BUNDLE}/{relative}"] = content
     entries["AnticheatTelemetry/LICENSE"] = (ROOT / "LICENSE").read_bytes()
-    entries["AnticheatTelemetry/README.txt"] = _readme("Unreal Engine 5", version, UNREAL_BUNDLE)
+    entries["AnticheatTelemetry/README.txt"] = _readme(
+        "Unreal Engine 5", version, UNREAL_BUNDLE
+    )
     return entries
 
 
@@ -148,7 +158,9 @@ def godot_entries(collector: Dict[str, bytes], version: str) -> Entries:
     for relative, path in _files_under(source):
         entries[f"{prefix}/{relative}"] = path.read_bytes()
     config = entries[f"{prefix}/plugin.cfg"].decode("utf-8")
-    config, count = re.subn(r'(?m)^version="[^"]*"(?=\r?$)', f'version="{version}"', config)
+    config, count = re.subn(
+        r'(?m)^version="[^"]*"(?=\r?$)', f'version="{version}"', config
+    )
     if count != 1:
         raise PackagingError("plugin.cfg has no version line")
     entries[f"{prefix}/plugin.cfg"] = config.encode("utf-8")
@@ -194,7 +206,9 @@ def write_zip(path: Path, entries: Entries) -> None:
 def write_tgz(path: Path, entries: Entries) -> None:
     with path.open("wb") as raw, gzip.GzipFile(
         filename="", mode="wb", fileobj=raw, mtime=0
-    ) as compressed, tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
+    ) as compressed, tarfile.open(
+        fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT
+    ) as archive:
         for name in sorted(entries):
             info = tarfile.TarInfo(name)
             info.size = len(entries[name])
@@ -208,7 +222,11 @@ def write_tgz(path: Path, entries: Entries) -> None:
 def read_archive(path: Path) -> Entries:
     if path.suffix == ".zip":
         with zipfile.ZipFile(path) as archive:
-            return {name: archive.read(name) for name in archive.namelist() if not name.endswith("/")}
+            return {
+                name: archive.read(name)
+                for name in archive.namelist()
+                if not name.endswith("/")
+            }
     with tarfile.open(path, "r:gz") as archive:
         entries: Entries = {}
         for member in archive.getmembers():
@@ -252,8 +270,12 @@ def expected_layout(asset: str) -> Tuple[str, List[str]]:
         ]
     else:
         raise PackagingError(f"unknown asset {asset}")
-    license_file = "Collector~/LICENSE" if asset.startswith("anticheat-unity") else "LICENSE"
-    files = own + [f"{bundle}/{target}" for _, target in COLLECTOR_FILES] + [license_file]
+    license_file = (
+        "Collector~/LICENSE" if asset.startswith("anticheat-unity") else "LICENSE"
+    )
+    files = (
+        own + [f"{bundle}/{target}" for _, target in COLLECTOR_FILES] + [license_file]
+    )
     return root, [f"{root}/{name}" for name in files]
 
 
@@ -262,7 +284,9 @@ def _check_unity_package(entries: Entries, root: str, version: str) -> None:
     if manifest.get("name") != UNITY_PACKAGE_NAME:
         raise PackagingError(f"package.json name is {manifest.get('name')!r}")
     if manifest.get("version") != version:
-        raise PackagingError(f"package.json version is {manifest.get('version')!r}, not {version}")
+        raise PackagingError(
+            f"package.json version is {manifest.get('version')!r}, not {version}"
+        )
     # An immutable (tarball or git) package needs a .meta next to every file
     # and folder Unity imports; folders ending in "~" are not imported.
     paths = set(entries)
@@ -304,13 +328,18 @@ def build(collector_dir: Path, version: str, output: Path) -> List[Path]:
         raise PackagingError(f"{version!r} is not a semantic version")
     collector = _collector_files(collector_dir)
     output.mkdir(parents=True, exist_ok=True)
-    write_zip(output / "anticheat-unreal-plugin.zip", unreal_entries(collector, version))
+    write_zip(
+        output / "anticheat-unreal-plugin.zip", unreal_entries(collector, version)
+    )
     write_zip(output / "anticheat-godot-addon.zip", godot_entries(collector, version))
     write_zip(
         output / "anticheat-unity-package.zip",
         unity_entries(collector, version, UNITY_PACKAGE_NAME),
     )
-    write_tgz(output / "anticheat-unity-package.tgz", unity_entries(collector, version, "package"))
+    write_tgz(
+        output / "anticheat-unity-package.tgz",
+        unity_entries(collector, version, "package"),
+    )
     verify(output, collector, version)
     return [output / asset for asset in ASSETS]
 
@@ -324,7 +353,9 @@ def main(argv: List[str] | None = None) -> int:
         help="staged x64 package: bin/anticheat.exe, tools/, attestation-digest.txt",
     )
     parser.add_argument("--version", required=True, help="release version, e.g. v0.6.0")
-    parser.add_argument("--output", required=True, type=Path, help="directory for the archives")
+    parser.add_argument(
+        "--output", required=True, type=Path, help="directory for the archives"
+    )
     arguments = parser.parse_args(argv)
     try:
         paths = build(arguments.collector_dir, arguments.version, arguments.output)

@@ -121,7 +121,9 @@ def rotation_reasons(events: list[dict]) -> list[str]:
     ]
 
 
-def check_history_not_replayed_once(collector: Path, root: Path, target_pid: int) -> None:
+def check_history_not_replayed_once(
+    collector: Path, root: Path, target_pid: int
+) -> None:
     """A one-shot scan of a log that only holds history reports nothing."""
     audit_log = root / "once-audit.log"
     event_log = root / "once-events.jsonl"
@@ -145,7 +147,9 @@ def check_history_not_replayed_once(collector: Path, root: Path, target_pid: int
         timeout=20,
     )
     if result.returncode != 0:
-        raise RuntimeError(f"collector exited with {result.returncode}: {result.stderr}")
+        raise RuntimeError(
+            f"collector exited with {result.returncode}: {result.stderr}"
+        )
     events = read_events(event_log)
     if not any(e.get("event") == "linux_kernel_audit_connected" for e in events):
         raise RuntimeError("one-shot collector did not connect to the audit log")

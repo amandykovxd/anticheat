@@ -10,9 +10,9 @@ AC_DRIVER_STATIC_ASSERT(
     "driver protocol requires 16-bit WCHAR");
 
 /*
- * wdm.h defines PROCESS_DUP_HANDLE, but the remaining process access rights
- * this driver treats as dangerous are declared only in the user-mode winnt.h.
- */
+* wdm.h defines PROCESS_DUP_HANDLE, but the remaining process access rights
+* this driver treats as dangerous are declared only in the user-mode winnt.h.
+*/
 #ifndef PROCESS_TERMINATE
 #define PROCESS_TERMINATE 0x0001u
 #endif
@@ -40,22 +40,22 @@ NTKERNELAPI NTSTATUS NTAPI PsGetProcessExitStatus(PEPROCESS process);
 #endif
 
 /*
- * Locking and lifetime rules for the fields below:
- *
- * - Every field is read and written only while holding `lock` (a spin lock,
- *   so at DISPATCH_LEVEL). DriverEntry and DriverUnload are the exceptions:
- *   they run before any callback is registered or after all callbacks are
- *   removed.
- * - `target_process` owns one reference taken by PsLookupProcessByProcessId.
- *   It is non-NULL exactly when `target_pid` is nonzero. Holding the
- *   reference keeps the EPROCESS, and therefore its PID, from being reused
- *   while the target is published. Whoever clears the field takes the
- *   reference with it and calls ObDereferenceObject after releasing `lock`.
- * - `session_file` is the FILE_OBJECT that registered `session_id`. It is
- *   compared, never dereferenced, and is cleared by IRP_MJ_CLEANUP for that
- *   file object, which the I/O manager always sends before IRP_MJ_CLOSE frees
- *   it.
- */
+* Locking and lifetime rules for the fields below:
+*
+* - Every field is read and written only while holding `lock` (a spin lock,
+*   so at DISPATCH_LEVEL). DriverEntry and DriverUnload are the exceptions:
+*   they run before any callback is registered or after all callbacks are
+*   removed.
+* - `target_process` owns one reference taken by PsLookupProcessByProcessId.
+*   It is non-NULL exactly when `target_pid` is nonzero. Holding the
+*   reference keeps the EPROCESS, and therefore its PID, from being reused
+*   while the target is published. Whoever clears the field takes the
+*   reference with it and calls ObDereferenceObject after releasing `lock`.
+* - `session_file` is the FILE_OBJECT that registered `session_id`. It is
+*   compared, never dereferenced, and is cleared by IRP_MJ_CLEANUP for that
+*   file object, which the I/O manager always sends before IRP_MJ_CLOSE frees
+*   it.
+*/
 typedef struct AcDeviceExtension {
     KSPIN_LOCK lock;
     AcDriverEvent events[AC_DRIVER_QUEUE_CAPACITY];
@@ -79,10 +79,10 @@ typedef struct AcDeviceExtension {
 } AcDeviceExtension;
 
 /*
- * A copy of the published target taken under the lock. `process` is used
- * only as an identity for pointer comparison and is never dereferenced: the
- * snapshot does not own a reference.
- */
+* A copy of the published target taken under the lock. `process` is used
+* only as an identity for pointer comparison and is never dereferenced: the
+* snapshot does not own a reference.
+*/
 typedef struct AcTargetSnapshot {
     ULONG pid;
     PEPROCESS process;
@@ -91,12 +91,12 @@ typedef struct AcTargetSnapshot {
 static AcDeviceExtension *g_extension;
 
 /*
- * Stored in FILE_OBJECT::FsContext2, under the lock, when IRP_MJ_CLEANUP
- * has run for that file object. A SET_TARGET request that was already in
- * flight on another thread when the last handle was closed sees it and does
- * not register a session that no later cleanup would release. The device is
- * not a file system, so FsContext2 belongs to this driver.
- */
+* Stored in FILE_OBJECT::FsContext2, under the lock, when IRP_MJ_CLEANUP
+* has run for that file object. A SET_TARGET request that was already in
+* flight on another thread when the last handle was closed sees it and does
+* not register a session that no later cleanup would release. The device is
+* not a file system, so FsContext2 belongs to this driver.
+*/
 static UCHAR g_cleanup_marker;
 
 static const GUID g_device_class_guid = {
@@ -110,12 +110,12 @@ DRIVER_INITIALIZE DriverEntry;
 DRIVER_UNLOAD AcDriverUnload;
 
 /*
- * Code Analysis for Drivers checks every MajorFunction assignment against
- * these _Dispatch_type_ annotations (C28168, C28169), so each dispatch
- * routine names the IRP major functions it is installed for. Every other
- * entry keeps the I/O manager's default, which completes the request with
- * STATUS_INVALID_DEVICE_REQUEST.
- */
+* Code Analysis for Drivers checks every MajorFunction assignment against
+* these _Dispatch_type_ annotations (C28168, C28169), so each dispatch
+* routine names the IRP major functions it is installed for. Every other
+* entry keeps the I/O manager's default, which completes the request with
+* STATUS_INVALID_DEVICE_REQUEST.
+*/
 _Dispatch_type_(IRP_MJ_CREATE)
 _Dispatch_type_(IRP_MJ_CLOSE)
 DRIVER_DISPATCH AcDispatchCreateClose;
@@ -142,12 +142,12 @@ static ULONG AcHandleToPid(HANDLE process_id)
 static ACCESS_MASK AcDangerousProcessAccessMask(VOID)
 {
     return PROCESS_TERMINATE |
-           PROCESS_CREATE_THREAD |
-           PROCESS_VM_OPERATION |
-           PROCESS_VM_READ |
-           PROCESS_VM_WRITE |
-           PROCESS_DUP_HANDLE |
-           PROCESS_SUSPEND_RESUME;
+        PROCESS_CREATE_THREAD |
+        PROCESS_VM_OPERATION |
+        PROCESS_VM_READ |
+        PROCESS_VM_WRITE |
+        PROCESS_DUP_HANDLE |
+        PROCESS_SUSPEND_RESUME;
 }
 
 static VOID AcCopyUnicodePath(
@@ -222,16 +222,16 @@ static VOID AcEnqueueEventLocked(AcDriverEvent *event)
     }
 
     tail = (g_extension->head + g_extension->count) %
-           AC_DRIVER_QUEUE_CAPACITY;
+        AC_DRIVER_QUEUE_CAPACITY;
     g_extension->events[tail] = *event;
     ++g_extension->count;
 }
 
 /*
- * Queues a callback event only if `required` is still the published target,
- * compared by EPROCESS identity and PID under the lock, so an event observed
- * for one target is never attributed to a target registered later.
- */
+* Queues a callback event only if `required` is still the published target,
+* compared by EPROCESS identity and PID under the lock, so an event observed
+* for one target is never attributed to a target registered later.
+*/
 static VOID AcEnqueueTargetEvent(
     AcDriverEvent *event,
     const AcTargetSnapshot *required)
@@ -253,12 +253,12 @@ static VOID AcEnqueueTargetEvent(
 }
 
 /*
- * Queues the exit transition for `process` and unpublishes it, atomically
- * and at most once: only the caller that still finds `process` published
- * emits the event. Called from the process-exit callback and from
- * AcSetTarget when the target exited while it was being registered.
- * IRQL: PASSIVE_LEVEL (drops an object reference after the lock).
- */
+* Queues the exit transition for `process` and unpublishes it, atomically
+* and at most once: only the caller that still finds `process` published
+* emits the event. Called from the process-exit callback and from
+* AcSetTarget when the target exited while it was being registered.
+* IRQL: PASSIVE_LEVEL (drops an object reference after the lock).
+*/
 static VOID AcCompleteTargetExit(PEPROCESS process, ULONG pid)
 {
     KIRQL old_irql;
@@ -310,10 +310,10 @@ static VOID AcProcessNotify(
     }
 
     /*
-     * The target is an existing process whose EPROCESS reference is held,
-     * so a newly created process can neither be the target nor reuse its
-     * PID, and a PID match identifies the target as the parent.
-     */
+    * The target is an existing process whose EPROCESS reference is held,
+    * so a newly created process can neither be the target nor reuse its
+    * PID, and a PID match identifies the target as the parent.
+    */
     parent_pid = AcHandleToPid(create_info->ParentProcessId);
     if (parent_pid != target.pid) {
         return;
@@ -412,7 +412,7 @@ static OB_PREOP_CALLBACK_STATUS AcProcessHandlePreOperation(
         desired_access = operation_information->Parameters
             ->CreateHandleInformation.DesiredAccess;
     } else if (operation_information->Operation ==
-               OB_OPERATION_HANDLE_DUPLICATE) {
+            OB_OPERATION_HANDLE_DUPLICATE) {
         original_access = operation_information->Parameters
             ->DuplicateHandleInformation.OriginalDesiredAccess;
         desired_access = operation_information->Parameters
@@ -468,10 +468,10 @@ static NTSTATUS AcRegisterHandleCallback(VOID)
 }
 
 /*
- * A request may change the registration when no session is active, or when
- * it carries the active session ID through the file object that registered
- * it. The caller holds g_extension->lock.
- */
+* A request may change the registration when no session is active, or when
+* it carries the active session ID through the file object that registered
+* it. The caller holds g_extension->lock.
+*/
 static BOOLEAN AcSessionAllowsLocked(
     ULONGLONG session_id,
     PFILE_OBJECT file_object)
@@ -480,14 +480,14 @@ static BOOLEAN AcSessionAllowsLocked(
         return TRUE;
     }
     return (BOOLEAN)(g_extension->session_id == session_id &&
-                     g_extension->session_file == file_object);
+                    g_extension->session_file == file_object);
 }
 
 /*
- * IRQL: PASSIVE_LEVEL (IRP_MJ_DEVICE_CONTROL from a top-level caller).
- * PsLookupProcessByProcessId, PsGetProcessExitStatus and
- * ObDereferenceObject are called only outside the spin lock.
- */
+* IRQL: PASSIVE_LEVEL (IRP_MJ_DEVICE_CONTROL from a top-level caller).
+* PsLookupProcessByProcessId, PsGetProcessExitStatus and
+* ObDereferenceObject are called only outside the spin lock.
+*/
 static NTSTATUS AcSetTarget(
     const AcDriverTargetRequest *request,
     PFILE_OBJECT file_object)
@@ -518,19 +518,19 @@ static NTSTATUS AcSetTarget(
             return status;
         }
         /*
-         * The lookup also succeeds for a process that has exited but is
-         * still kept alive by a handle or reference. Its exit callback has
-         * already run, so it would never be unpublished.
-         */
+        * The lookup also succeeds for a process that has exited but is
+        * still kept alive by a handle or reference. Its exit callback has
+        * already run, so it would never be unpublished.
+        */
         if (PsGetProcessExitStatus(process) != STATUS_PENDING) {
             ObDereferenceObject(process);
             return STATUS_PROCESS_IS_TERMINATING;
         }
         /*
-         * The lookup reference moves into the extension below. Take a
-         * second one so the post-publication exit check cannot touch a
-         * process that the exit callback or another request released.
-         */
+        * The lookup reference moves into the extension below. Take a
+        * second one so the post-publication exit check cannot touch a
+        * process that the exit callback or another request released.
+        */
         ObReferenceObject(process);
     }
 
@@ -592,12 +592,12 @@ static NTSTATUS AcSetTarget(
 
     if (process != NULL) {
         /*
-         * The process exit status is set before the exit notification runs.
-         * If it is set now, the notification may have run before the target
-         * was published and found nothing to do; complete the exit here.
-         * AcCompleteTargetExit emits the event only if the target is still
-         * published, so exactly one exit transition is queued either way.
-         */
+        * The process exit status is set before the exit notification runs.
+        * If it is set now, the notification may have run before the target
+        * was published and found nothing to do; complete the exit here.
+        * AcCompleteTargetExit emits the event only if the target is still
+        * published, so exactly one exit transition is queued either way.
+        */
         if (PsGetProcessExitStatus(process) != STATUS_PENDING) {
             AcCompleteTargetExit(process, request->target_pid);
         }
@@ -607,12 +607,12 @@ static NTSTATUS AcSetTarget(
 }
 
 /*
- * Releases the session registered through `file_object`, if any. Called for
- * IRP_MJ_CLEANUP, at PASSIVE_LEVEL, when the last handle to that file object
- * is closed, including when the I/O manager closes the handles of a process
- * that crashed or was terminated. A different file object never releases
- * the session.
- */
+* Releases the session registered through `file_object`, if any. Called for
+* IRP_MJ_CLEANUP, at PASSIVE_LEVEL, when the last handle to that file object
+* is closed, including when the I/O manager closes the handles of a process
+* that crashed or was terminated. A different file object never releases
+* the session.
+*/
 static VOID AcReleaseSessionForFile(PFILE_OBJECT file_object)
 {
     KIRQL old_irql;
@@ -707,11 +707,11 @@ NTSTATUS AcDispatchCreateClose(
 }
 
 /*
- * IRP_MJ_CLEANUP arrives at PASSIVE_LEVEL when the last user handle to a
- * file object is closed, even while other references keep the file object
- * itself alive, so the session is released as soon as its owner goes away.
- * IRP_MJ_CLOSE may be delayed by such references and is not used for this.
- */
+* IRP_MJ_CLEANUP arrives at PASSIVE_LEVEL when the last user handle to a
+* file object is closed, even while other references keep the file object
+* itself alive, so the session is released as soon as its owner goes away.
+* IRP_MJ_CLOSE may be delayed by such references and is not used for this.
+*/
 _Use_decl_annotations_
 NTSTATUS AcDispatchCleanup(
     PDEVICE_OBJECT device_object,
@@ -853,12 +853,12 @@ VOID AcDriverUnload(PDRIVER_OBJECT driver_object)
     }
 
     /*
-     * Every callback has been removed, and the removal routines wait for
-     * callbacks in flight, so nothing else can reach the target now. The
-     * I/O manager does not unload a driver whose device still has open
-     * handles, so IRP_MJ_CLEANUP has normally released the session already;
-     * release whatever is left so no EPROCESS reference outlives the driver.
-     */
+    * Every callback has been removed, and the removal routines wait for
+    * callbacks in flight, so nothing else can reach the target now. The
+    * I/O manager does not unload a driver whose device still has open
+    * handles, so IRP_MJ_CLEANUP has normally released the session already;
+    * release whatever is left so no EPROCESS reference outlives the driver.
+    */
     if (g_extension != NULL) {
         KIRQL old_irql;
         PEPROCESS released;

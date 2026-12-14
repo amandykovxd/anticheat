@@ -63,9 +63,9 @@ static bool ac_file_identity_equal(
     const AcFileIdentity *right)
 {
     return left->size == right->size &&
-           left->write_time == right->write_time &&
-           left->file_index == right->file_index &&
-           left->volume_serial == right->volume_serial;
+        left->write_time == right->write_time &&
+        left->file_index == right->file_index &&
+        left->volume_serial == right->volume_serial;
 }
 
 static bool ac_query_file_identity(
@@ -189,8 +189,8 @@ static void ac_integrity_sections_release(
 
     for (index = 0; index < section_count; ++index) {
         /* The section array is zero-initialized, and section_count advances
-           only after block_hashes is assigned. MSVC does not propagate that
-           invariant through the cache release path. */
+        only after block_hashes is assigned. MSVC does not propagate that
+        invariant through the cache release path. */
 #if defined(_MSC_VER)
 #pragma warning(suppress : 6001)
 #endif
@@ -364,12 +364,12 @@ static bool ac_integrity_collect_iat_slot(void *user, uint32_t slot_rva, bool de
 }
 
 /* Rebuilds the expected in-memory bytes of every executable section from the
-   file on disk, normalising the differences the loader legitimately
-   introduces, and stores one SHA-256 per block.
+file on disk, normalising the differences the loader legitimately
+introduces, and stores one SHA-256 per block.
 
-   Mask ordering note: relocation and unbacked-range entries are always inside
-   the section being processed, so hashing a section with a mask that is only
-   partially populated for later sections is safe. */
+Mask ordering note: relocation and unbacked-range entries are always inside
+the section being processed, so hashing a section with a mask that is only
+partially populated for later sections is safe. */
 static bool ac_integrity_build_baseline(
     AcContext *context,
     AcIntegrityBaseline *baseline,
@@ -756,10 +756,10 @@ static void ac_integrity_report_identity(
 }
 
 /*
- * Compares the manifest's size= constraint with file metadata before the
- * baseline reads and hashes the file, so a replaced module is reported even
- * when it is too large or unreadable for the integrity baseline.
- */
+* Compares the manifest's size= constraint with file metadata before the
+* baseline reads and hashes the file, so a replaced module is reported even
+* when it is too large or unreadable for the integrity baseline.
+*/
 static void ac_integrity_precheck_manifest_size(
     AcContext *context,
     const AcTarget *target,
@@ -879,13 +879,13 @@ static bool ac_integrity_file_identity_matches(
         return false;
     }
     return identity.size == baseline->file_size &&
-           identity.write_time == baseline->file_time &&
-           identity.file_index == baseline->file_index &&
-           identity.volume_serial == baseline->volume_serial;
+        identity.write_time == baseline->file_time &&
+        identity.file_index == baseline->file_index &&
+        identity.volume_serial == baseline->volume_serial;
 }
 
 /* Re-derives the expected bytes of one block so the exact modified RVA and the
-   surrounding bytes can be reported. Only runs when a block already mismatched. */
+surrounding bytes can be reported. Only runs when a block already mismatched. */
 static bool ac_integrity_locate_difference(
     AcContext *context,
     const AcIntegrityBaseline *baseline,
@@ -1140,7 +1140,7 @@ static bool ac_integrity_compare_sections(
 }
 
 /* Walks the import thunk RVAs captured when the baseline was built, so a
-   steady-state scan touches process memory only. */
+steady-state scan touches process memory only. */
 static bool ac_integrity_check_imports(
     AcContext *context,
     const AcTarget *target,
@@ -1149,7 +1149,7 @@ static bool ac_integrity_check_imports(
     AcScanStats *stats)
 {
     /* Slot width follows the module, not the collector: a 64-bit collector
-       inspecting a WOW64 module must read 4-byte thunks. */
+    inspecting a WOW64 module must read 4-byte thunks. */
     const SIZE_T slot_size = baseline->is_64bit ? 8u : 4u;
     size_t reported = 0;
     uint32_t index;

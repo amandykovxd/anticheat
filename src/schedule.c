@@ -17,11 +17,11 @@ static size_t ac_schedule_add_mod(size_t left, size_t right, size_t modulus)
 }
 
 /*
- * (left * right) % modulus without overflow. A plain product wraps once the
- * operands exceed the square root of SIZE_MAX (65536 on 32-bit builds), which
- * breaks the permutation and makes the scan skip some indexes and repeat
- * others.
- */
+* (left * right) % modulus without overflow. A plain product wraps once the
+* operands exceed the square root of SIZE_MAX (65536 on 32-bit builds), which
+* breaks the permutation and makes the scan skip some indexes and repeat
+* others.
+*/
 static size_t ac_schedule_mul_mod(size_t left, size_t right, size_t modulus)
 {
     size_t result = 0;

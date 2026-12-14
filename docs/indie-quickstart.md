@@ -220,19 +220,19 @@ extends Node
 # Development only: the toy ticket endpoint from step 4. A real game calls
 # its own authenticated backend over HTTPS.
 func _ready() -> void:
-	var http := HTTPRequest.new()
-	add_child(http)
-	http.request_completed.connect(_on_ticket)
-	http.request("http://127.0.0.1:8080/anticheat/ticket",
-		["Content-Type: application/json"], HTTPClient.METHOD_POST,
-		JSON.stringify({"player_id": "dev-player"}))
+    var http := HTTPRequest.new()
+    add_child(http)
+    http.request_completed.connect(_on_ticket)
+    http.request("http://127.0.0.1:8080/anticheat/ticket",
+        ["Content-Type: application/json"], HTTPClient.METHOD_POST,
+        JSON.stringify({"player_id": "dev-player"}))
 
 
 func _on_ticket(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
-	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
-		push_error("no anticheat ticket: %d/%d" % [result, code])
-		return
-	AnticheatTelemetry.start_session(JSON.parse_string(body.get_string_from_utf8()))
+    if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+        push_error("no anticheat ticket: %d/%d" % [result, code])
+        return
+    AnticheatTelemetry.start_session(JSON.parse_string(body.get_string_from_utf8()))
 ```
 
 Export a debug build for *Windows Desktop*, x86_64.

@@ -106,7 +106,7 @@ static BOOL WINAPI ac_console_handler(DWORD control_type)
 static bool ac_stop_requested(void)
 {
     return g_stop_event != NULL &&
-           WaitForSingleObject(g_stop_event, 0) == WAIT_OBJECT_0;
+        WaitForSingleObject(g_stop_event, 0) == WAIT_OBJECT_0;
 }
 
 static void ac_print_usage(const wchar_t *program)
@@ -253,8 +253,8 @@ static bool ac_wide_hex_length(const wchar_t *text, size_t length)
     for (index = 0; index < length; ++index) {
         const wchar_t value = text[index];
         if (!((value >= L'0' && value <= L'9') ||
-              (value >= L'a' && value <= L'f') ||
-              (value >= L'A' && value <= L'F'))) {
+            (value >= L'a' && value <= L'f') ||
+            (value >= L'A' && value <= L'F'))) {
             return false;
         }
     }
@@ -391,13 +391,13 @@ static bool ac_parse_options(int argc, wchar_t **argv, AcOptions *options, bool 
         } else if (wcscmp(argument, L"--require-manifest") == 0) {
             options->require_manifest = true;
         } else if (wcscmp(argument, L"--attestation-challenge") == 0 &&
-                   has_value) {
+                has_value) {
             options->attestation_challenge = argv[++index];
         } else if (wcscmp(argument, L"--attestation-nonce") == 0 &&
-                   has_value) {
+                has_value) {
             options->attestation_nonce = argv[++index];
         } else if (wcscmp(argument, L"--attestation-session") == 0 &&
-                   has_value) {
+                has_value) {
             options->attestation_session = argv[++index];
         } else if (wcscmp(argument, L"--require-attestation") == 0) {
             options->require_attestation = true;
@@ -471,24 +471,24 @@ static bool ac_parse_options(int argc, wchar_t **argv, AcOptions *options, bool 
     if (options->interval_min_ms > options->interval_max_ms ||
         (options->manifest_path == NULL) !=
             (options->manifest_sha256 == NULL &&
-             options->manifest_public_key_count == 0) ||
+            options->manifest_public_key_count == 0) ||
         (options->manifest_min_sequence_set &&
-         options->manifest_public_key_count == 0) ||
+        options->manifest_public_key_count == 0) ||
         (options->require_manifest && options->manifest_path == NULL) ||
         (options->attestation_challenge == NULL) !=
             (options->attestation_nonce == NULL) ||
         (options->attestation_challenge == NULL) !=
             (options->attestation_session == NULL) ||
         (options->require_attestation &&
-         options->attestation_challenge == NULL) ||
+        options->attestation_challenge == NULL) ||
         (options->attestation_challenge != NULL &&
-         (!ac_wide_hex_length(
-              options->attestation_challenge,
-              AC_ATTESTATION_CHALLENGE_HEX_SIZE - 1u) ||
-          !ac_wide_hex_length(
-              options->attestation_nonce,
-              AC_SHA256_HEX_SIZE - 1u) ||
-          !ac_wide_hex_length(options->attestation_session, 32u)))) {
+        (!ac_wide_hex_length(
+            options->attestation_challenge,
+            AC_ATTESTATION_CHALLENGE_HEX_SIZE - 1u) ||
+        !ac_wide_hex_length(
+            options->attestation_nonce,
+            AC_SHA256_HEX_SIZE - 1u) ||
+        !ac_wide_hex_length(options->attestation_session, 32u)))) {
         return false;
     }
     if (options->pid != 0) {
@@ -1126,8 +1126,8 @@ int wmain(int argc, wchar_t **argv)
                 goto cleanup;
             }
         } else if (!ac_kernel_client_set_target(
-                       kernel_client,
-                       target.pid)) {
+                    kernel_client,
+                    target.pid)) {
             const DWORD error = GetLastError();
             const bool target_exited =
                 WaitForSingleObject(target.process, 0) == WAIT_OBJECT_0;

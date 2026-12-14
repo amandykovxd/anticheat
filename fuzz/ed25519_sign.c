@@ -1,9 +1,9 @@
 /*
- * Fuzzing-only Ed25519 signer. It includes the production verifier so it
- * reuses that file's field, group and scalar arithmetic instead of carrying a
- * second copy; fuzz targets link this file in place of src/ed25519.c. It is
- * never part of a shipped binary.
- */
+* Fuzzing-only Ed25519 signer. It includes the production verifier so it
+* reuses that file's field, group and scalar arithmetic instead of carrying a
+* second copy; fuzz targets link this file in place of src/ed25519.c. It is
+* never part of a shipped binary.
+*/
 
 #include "ed25519.c"
 

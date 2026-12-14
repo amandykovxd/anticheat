@@ -178,11 +178,11 @@ static bool ac_envelope_file_name(const char *text, size_t length)
 }
 
 /*
- * Root-relative path: '/'-separated segments, each a valid file name other
- * than "." or "..", whose last segment equals the entry's file name byte for
- * byte. An empty segment (leading, trailing, or doubled '/'), '\' and ':' are
- * rejected, so absolute, drive-relative, and UNC paths cannot be expressed.
- */
+* Root-relative path: '/'-separated segments, each a valid file name other
+* than "." or "..", whose last segment equals the entry's file name byte for
+* byte. An empty segment (leading, trailing, or doubled '/'), '\' and ':' are
+* rejected, so absolute, drive-relative, and UNC paths cannot be expressed.
+*/
 static bool ac_envelope_relative_path(
     const char *text,
     size_t length,
@@ -206,7 +206,7 @@ static bool ac_envelope_relative_path(
         }
         if (slash == NULL) {
             return segment_length == file_name_length &&
-                   memcmp(text + start, file_name, file_name_length) == 0;
+                memcmp(text + start, file_name, file_name_length) == 0;
         }
         start = end + 1u;
     }
@@ -258,9 +258,9 @@ static bool ac_envelope_attribute(
 }
 
 /*
- * Parses "<file-name>[ size=<decimal>][ path=<rel-path>]". Each attribute
- * appears at most once and in this order; any other token is malformed.
- */
+* Parses "<file-name>[ size=<decimal>][ path=<rel-path>]". Each attribute
+* appears at most once and in this order; any other token is malformed.
+*/
 static bool ac_envelope_entry_tail(
     const char *text,
     size_t length,
@@ -361,9 +361,9 @@ static bool ac_envelope_application(const char *text, size_t length)
     for (index = 0; index < length; ++index) {
         const char value = text[index];
         if (!((value >= 'A' && value <= 'Z') ||
-              (value >= 'a' && value <= 'z') ||
-              (value >= '0' && value <= '9') ||
-              value == '.' || value == '_' || value == '-')) {
+            (value >= 'a' && value <= 'z') ||
+            (value >= '0' && value <= '9') ||
+            value == '.' || value == '_' || value == '-')) {
             return false;
         }
     }
@@ -440,12 +440,12 @@ static AcManifestEnvelopeStatus ac_envelope_check_signature(
             continue;
         }
         return ac_ed25519_verify_parts(
-                   signature,
-                   g_signature_context,
-                   sizeof(g_signature_context),
-                   data,
-                   body_size,
-                   trust->public_keys[index])
+                signature,
+                g_signature_context,
+                sizeof(g_signature_context),
+                data,
+                body_size,
+                trust->public_keys[index])
             ? AC_MANIFEST_ENVELOPE_OK
             : AC_MANIFEST_ENVELOPE_BAD_SIGNATURE;
     }

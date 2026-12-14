@@ -4,11 +4,11 @@
 #include <string.h>
 
 /*
- * Computes the exclusive end of [base, base + size). A range that is empty or
- * would wrap past the top of the address space is rejected rather than
- * clamped: clamping made a wrapped query look contained by any range that had
- * itself been clamped to UINTPTR_MAX.
- */
+* Computes the exclusive end of [base, base + size). A range that is empty or
+* would wrap past the top of the address space is rejected rather than
+* clamped: clamping made a wrapped query look contained by any range that had
+* itself been clamped to UINTPTR_MAX.
+*/
 static bool ac_range_end(uintptr_t base, size_t size, uintptr_t *end_out)
 {
     if (size == 0 || (uintptr_t)size > UINTPTR_MAX - base) {

@@ -4,12 +4,12 @@
 #include <string.h>
 
 /*
- * Returns the length of the well-formed UTF-8 sequence at text (2 to 4), or 0
- * when the bytes are not well-formed: a stray continuation byte, a truncated
- * sequence, an overlong encoding, a surrogate, or a value above U+10FFFF.
- * Stops at the first byte that is not a continuation byte, so it never reads
- * past the terminating NUL.
- */
+* Returns the length of the well-formed UTF-8 sequence at text (2 to 4), or 0
+* when the bytes are not well-formed: a stray continuation byte, a truncated
+* sequence, an overlong encoding, a surrogate, or a value above U+10FFFF.
+* Stops at the first byte that is not a continuation byte, so it never reads
+* past the terminating NUL.
+*/
 static size_t ac_utf8_sequence_length(const unsigned char *text)
 {
     const unsigned char lead = text[0];
@@ -47,10 +47,10 @@ static size_t ac_utf8_sequence_length(const unsigned char *text)
 }
 
 /*
- * Escapes text for a JSON string value. Ill-formed UTF-8 is replaced with
- * U+FFFD, one replacement per rejected byte, so hostile names taken from PE
- * headers, procfs or the file system always yield a valid JSON document.
- */
+* Escapes text for a JSON string value. Ill-formed UTF-8 is replaced with
+* U+FFFD, one replacement per rejected byte, so hostile names taken from PE
+* headers, procfs or the file system always yield a valid JSON document.
+*/
 bool ac_json_escape(const char *input, char *output, size_t output_capacity)
 {
     size_t in_index = 0;

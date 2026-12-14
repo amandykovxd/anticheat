@@ -34,11 +34,11 @@
 #define AC_KERNEL_MAX_THREAD_OBSERVATIONS 256u
 #define AC_KERNEL_MAX_MISMATCH_EVENTS 32u
 /*
- * Largest distance between the driver's thread-creation timestamp and the
- * creation time of the thread the ID resolves to (one second, in 100 ns
- * units). Both are read from the system clock during thread creation; the
- * callback timestamp can lag by one clock tick.
- */
+* Largest distance between the driver's thread-creation timestamp and the
+* creation time of the thread the ID resolves to (one second, in 100 ns
+* units). Both are read from the system clock during thread creation; the
+* callback timestamp can lag by one clock tick.
+*/
 #define AC_KERNEL_THREAD_CREATE_TOLERANCE_100NS UINT64_C(10000000)
 #define AC_THREAT_DEDUP_CAPACITY 256u
 #define AC_MAX_DISPATCH_WATCHES 64u
@@ -302,9 +302,9 @@ typedef struct AcKernelImageObservation {
 } AcKernelImageObservation;
 
 /*
- * How the collector resolved the start address of a thread the driver
- * reported. Zero is RESOLVED so a zeroed observation keeps its old meaning.
- */
+* How the collector resolved the start address of a thread the driver
+* reported. Zero is RESOLVED so a zeroed observation keeps its old meaning.
+*/
 typedef enum AcThreadStartStatus {
     AC_THREAD_START_RESOLVED = 0,
     AC_THREAD_START_THREAD_EXITED = 1,
@@ -472,15 +472,15 @@ void ac_verify_module_integrity(
 #define AC_MANIFEST_CONSTRAINT_JSON_SIZE (AC_MANIFEST_ENVELOPE_PATH_SIZE * 6u + 96u)
 
 /*
- * `high` for a file that is not listed or whose size or SHA-256 differs;
- * `medium` for an authentic file loaded from an unexpected directory.
- */
+* `high` for a file that is not listed or whose size or SHA-256 differs;
+* `medium` for an authentic file loaded from an unexpected directory.
+*/
 AcSeverity ac_manifest_violation_severity(AcManifestMatch match);
 /*
- * Writes `"expected_size":<n>,` for a size mismatch or
- * `"expected_path":"<rel>",` (with '/' separators) for a path mismatch, and
- * an empty string otherwise. Each member ends with a comma.
- */
+* Writes `"expected_size":<n>,` for a size mismatch or
+* `"expected_path":"<rel>",` (with '/' separators) for a path mismatch, and
+* an empty string otherwise. Each member ends with a comma.
+*/
 void ac_manifest_constraint_json(
     const AcManifestEntry *entry,
     AcManifestMatch match,
@@ -527,11 +527,11 @@ void ac_kernel_client_correlate_scan(
 void ac_log_kernel_event(AcLogger *logger, const AcDriverEvent *event);
 const char *ac_kernel_thread_start_reason(AcThreadStartStatus status);
 /*
- * Classifies a thread handle opened for thread_id (NULL when OpenThread
- * failed with open_error) against the target and the driver's creation
- * timestamp (0 skips the time check). Separate from the OpenThread call so
- * tests can pass a handle to a thread of another process.
- */
+* Classifies a thread handle opened for thread_id (NULL when OpenThread
+* failed with open_error) against the target and the driver's creation
+* timestamp (0 skips the time check). Separate from the OpenThread call so
+* tests can pass a handle to a thread of another process.
+*/
 AcThreadStartStatus ac_kernel_classify_thread_start(
     HANDLE thread,
     DWORD open_error,

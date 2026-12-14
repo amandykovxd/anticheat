@@ -42,7 +42,9 @@ def main() -> int:
             raise RuntimeError(f"fixture failed to start: {fixture.stderr.read()}")
         identity = json.loads(identity_line)
 
-        with tempfile.TemporaryDirectory(prefix="anticheat-macos-fixture-") as directory:
+        with tempfile.TemporaryDirectory(
+            prefix="anticheat-macos-fixture-"
+        ) as directory:
             log_path = Path(directory) / "events.jsonl"
             result = subprocess.run(
                 [

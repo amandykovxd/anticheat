@@ -2,17 +2,17 @@
 #define AC_JSONL_LOG_H
 
 /*
- * Hash-chained JSON Lines writer shared by the Linux and macOS collectors.
- *
- * It mirrors the Windows logger in log.c: every record keeps its sequence
- * number (an oversized record becomes a "details_too_large" placeholder),
- * write failures and placeholders are counted, and the active file is rotated
- * to <path>.1 .. <path>.<generations> once it reaches max_bytes, with the
- * sequence and hash chain continuing into the new segment.
- *
- * The caller supplies the chain seed and the timestamp text, so the module
- * needs only ISO C stdio and stays testable on every platform.
- */
+* Hash-chained JSON Lines writer shared by the Linux and macOS collectors.
+*
+* It mirrors the Windows logger in log.c: every record keeps its sequence
+* number (an oversized record becomes a "details_too_large" placeholder),
+* write failures and placeholders are counted, and the active file is rotated
+* to <path>.1 .. <path>.<generations> once it reaches max_bytes, with the
+* sequence and hash chain continuing into the new segment.
+*
+* The caller supplies the chain seed and the timestamp text, so the module
+* needs only ISO C stdio and stays testable on every platform.
+*/
 
 #include "sha256.h"
 
@@ -48,10 +48,10 @@ typedef struct AcJsonlLogger {
 } AcJsonlLogger;
 
 /*
- * Opens path for appending. body_capacity bounds one record before its chain
- * suffix; max_bytes == 0 disables rotation; generations == 0 truncates the
- * active file instead of keeping rotated copies. No record is written.
- */
+* Opens path for appending. body_capacity bounds one record before its chain
+* suffix; max_bytes == 0 disables rotation; generations == 0 truncates the
+* active file instead of keeping rotated copies. No record is written.
+*/
 bool ac_jsonl_logger_open(
     AcJsonlLogger *logger,
     const char *path,
@@ -62,9 +62,9 @@ bool ac_jsonl_logger_open(
     const uint8_t seed[AC_SHA256_DIGEST_SIZE]);
 
 /*
- * Appends one record. severity must be a JSON-safe literal; event is escaped;
- * details must be a JSON value or NULL for {}.
- */
+* Appends one record. severity must be a JSON-safe literal; event is escaped;
+* details must be a JSON value or NULL for {}.
+*/
 void ac_jsonl_logger_emit(
     AcJsonlLogger *logger,
     const char *timestamp,

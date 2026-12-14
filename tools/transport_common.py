@@ -8,7 +8,6 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-
 PROTOCOL_VERSION = 1
 SUPPORTED_SCHEMA_VERSIONS = frozenset({4, 5})
 CHAIN_ALGORITHM = "sha256"
@@ -120,7 +119,9 @@ def chain_seed_from_open_record(raw: bytes, schema_version: int) -> str:
     return require_sha256(details.get("chain_seed"), "details.chain_seed")
 
 
-def verify_record(raw: bytes, previous_chain: str, expected_sequence: int) -> VerifiedRecord:
+def verify_record(
+    raw: bytes, previous_chain: str, expected_sequence: int
+) -> VerifiedRecord:
     body, recorded_chain = split_record(raw)
     document = decode_record(raw)
     sequence = require_integer(document.get("seq"), "event.seq", 1)
@@ -132,7 +133,9 @@ def verify_record(raw: bytes, previous_chain: str, expected_sequence: int) -> Ve
     expected_chain = hashlib.sha256(bytes.fromhex(previous_chain) + body).hexdigest()
     if recorded_chain != expected_chain:
         raise ProtocolError(f"event chain mismatch at sequence {sequence}")
-    return VerifiedRecord(raw.rstrip(b"\r\n"), sequence, event, recorded_chain, document)
+    return VerifiedRecord(
+        raw.rstrip(b"\r\n"), sequence, event, recorded_chain, document
+    )
 
 
 def verify_batch_records(

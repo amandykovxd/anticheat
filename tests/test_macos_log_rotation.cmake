@@ -61,7 +61,7 @@ if(NOT active_content MATCHES "^{\"seq\":[0-9]+,[^\n]*\"event\":\"log_segment_op
     message(FATAL_ERROR "the active segment does not start with a rotation marker")
 endif()
 if(NOT active_content MATCHES
-   "\"event\":\"agent_stopped\"[^\n]*\"log_write_failures\":0,\"log_truncated_lines\":0,")
+    "\"event\":\"agent_stopped\"[^\n]*\"log_write_failures\":0,\"log_truncated_lines\":0,")
     message(FATAL_ERROR "agent_stopped does not report zero log failures")
 endif()
 

@@ -1,14 +1,14 @@
 /*
- * Minimal driver for compilers without libFuzzer (Apple clang, GCC, MSVC).
- * It replays files and directories given on the command line through
- * LLVMFuzzerTestOneInput, then runs random mutations of them:
- *
- *   fuzz_pe [-runs=N] [-seed=S] [-max_len=L] <file-or-directory>...
- *
- * Build it with -fsanitize=address,undefined to get the same memory checks
- * as a libFuzzer run, without coverage guidance. Use the libFuzzer build for
- * real fuzzing; this one is for smoke tests and reproducing crashes.
- */
+* Minimal driver for compilers without libFuzzer (Apple clang, GCC, MSVC).
+* It replays files and directories given on the command line through
+* LLVMFuzzerTestOneInput, then runs random mutations of them:
+*
+*   fuzz_pe [-runs=N] [-seed=S] [-max_len=L] <file-or-directory>...
+*
+* Build it with -fsanitize=address,undefined to get the same memory checks
+* as a libFuzzer run, without coverage guidance. Use the libFuzzer build for
+* real fuzzing; this one is for smoke tests and reproducing crashes.
+*/
 
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L

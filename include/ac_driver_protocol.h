@@ -5,11 +5,11 @@
 #include <ntddk.h>
 
 /*
- * The kernel-mode include set ships no <stdint.h>, so including it here pulls
- * in the user-mode CRT copy, which redefines macros the WDK headers own. Take
- * the fixed-width types from basetsd.h instead; the wire layout below is then
- * identical on both sides of the IOCTL boundary.
- */
+* The kernel-mode include set ships no <stdint.h>, so including it here pulls
+* in the user-mode CRT copy, which redefines macros the WDK headers own. Take
+* the fixed-width types from basetsd.h instead; the wire layout below is then
+* identical on both sides of the IOCTL boundary.
+*/
 typedef UINT16 uint16_t;
 typedef INT32 int32_t;
 typedef UINT32 uint32_t;
@@ -58,12 +58,12 @@ enum {
     AC_DRIVER_EVENT_FLAG_HANDLE_DUPLICATE = 0x00000008u,
     AC_DRIVER_EVENT_FLAG_KERNEL_HANDLE = 0x00000010u,
     /*
-     * Set on the TARGET_CHANGED event that opens a session when the previous
-     * session ended because its owner's handle was closed without clearing
-     * the target (collector crash or termination). parent_process_id then
-     * holds the PID that registered that session and reserved the number of
-     * sessions released this way since the driver loaded.
-     */
+    * Set on the TARGET_CHANGED event that opens a session when the previous
+    * session ended because its owner's handle was closed without clearing
+    * the target (collector crash or termination). parent_process_id then
+    * holds the PID that registered that session and reserved the number of
+    * sessions released this way since the driver loaded.
+    */
     AC_DRIVER_EVENT_FLAG_PREVIOUS_SESSION_ABANDONED = 0x00000020u
 };
 
@@ -128,11 +128,11 @@ typedef struct AcDriverEvent {
 #pragma pack(pop)
 
 /*
- * The kernel-mode toolset compiles this header as legacy C, where neither
- * static_assert nor _Static_assert exists. Fall back to a declaration whose
- * type is only valid when the condition holds, so the layout contract is
- * still enforced at compile time on every side of the boundary.
- */
+* The kernel-mode toolset compiles this header as legacy C, where neither
+* static_assert nor _Static_assert exists. Fall back to a declaration whose
+* type is only valid when the condition holds, so the layout contract is
+* still enforced at compile time on every side of the boundary.
+*/
 #if defined(__cplusplus)
 #define AC_DRIVER_STATIC_ASSERT(condition, message) \
     static_assert(condition, message)

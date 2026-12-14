@@ -2,10 +2,10 @@
 #define AC_FUZZ_ED25519_SIGN_H
 
 /*
- * Ed25519 signing for the fuzz harnesses only. The collector verifies and
- * never signs; harnesses sign fuzzer-generated documents so the parsers
- * behind the signature check are reachable.
- */
+* Ed25519 signing for the fuzz harnesses only. The collector verifies and
+* never signs; harnesses sign fuzzer-generated documents so the parsers
+* behind the signature check are reachable.
+*/
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -31,10 +31,10 @@ void ac_fuzz_ed25519_sign(
     uint8_t signature[64]);
 
 /*
- * Same signature equation with a nonce fixed per key, so signing costs no
- * scalar multiplication. Nonce reuse leaks the key, which is irrelevant for
- * a throwaway fuzzing key; verifiers cannot tell the difference.
- */
+* Same signature equation with a nonce fixed per key, so signing costs no
+* scalar multiplication. Nonce reuse leaks the key, which is irrelevant for
+* a throwaway fuzzing key; verifiers cannot tell the difference.
+*/
 void ac_fuzz_ed25519_sign_fast(
     const AcFuzzSigningKey *key,
     const void *prefix,

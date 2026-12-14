@@ -187,7 +187,7 @@ static bool ac_parse_options(
             options->log_path = argv[++index];
         } else if ((strcmp(argument, "--max-log-bytes") == 0 ||
                     strcmp(argument, "--log-max-bytes") == 0) &&
-                   has_value) {
+                has_value) {
             if (!ac_parse_u64(
                     argv[++index],
                     AC_JSONL_MAX_MAX_BYTES,
@@ -208,9 +208,9 @@ static bool ac_parse_options(
     }
 
     return (unsigned int)(options->pid > 0) +
-               (unsigned int)(options->process_name != NULL) +
-               (unsigned int)options->self ==
-           1u;
+            (unsigned int)(options->process_name != NULL) +
+            (unsigned int)options->self ==
+        1u;
 }
 
 static void ac_logger_emit(
@@ -420,7 +420,7 @@ static void ac_sleep_ms(unsigned int milliseconds)
     duration.tv_sec = milliseconds / 1000u;
     duration.tv_nsec = (long)(milliseconds % 1000u) * 1000000L;
     while (!g_stop_requested && nanosleep(&duration, &duration) != 0 &&
-           errno == EINTR) {
+        errno == EINTR) {
     }
 }
 

@@ -292,12 +292,12 @@ static bool ac_temp_log_path(wchar_t *buffer, size_t capacity, const wchar_t *st
         return false;
     }
     return swprintf(
-               buffer,
-               capacity,
-               L"%ls%ls-%lu.jsonl",
-               directory,
-               stem,
-               (unsigned long)GetCurrentProcessId()) > 0;
+            buffer,
+            capacity,
+            L"%ls%ls-%lu.jsonl",
+            directory,
+            stem,
+            (unsigned long)GetCurrentProcessId()) > 0;
 }
 
 static void test_log_chain_is_verifiable(void)
@@ -444,9 +444,9 @@ typedef struct AcTestLogState {
 } AcTestLogState;
 
 /*
- * Verifies one log file against the running chain and sequence in state; the
- * first record seen must carry the chain seed. Returns false on any break.
- */
+* Verifies one log file against the running chain and sequence in state; the
+* first record seen must carry the chain seed. Returns false on any break.
+*/
 static bool ac_test_verify_log_file(const wchar_t *path, AcTestLogState *state)
 {
     const size_t line_capacity = 32768u;
@@ -539,10 +539,10 @@ static void ac_test_remove_log_generations(const wchar_t *path, unsigned int gen
 }
 
 /*
- * A reader that opened the active log without FILE_SHARE_DELETE, as Python's
- * open() does, makes the rotation rename fail. The logger must keep appending
- * to the active file, report the failure, and rotate once the reader is gone.
- */
+* A reader that opened the active log without FILE_SHARE_DELETE, as Python's
+* open() does, makes the rotation rename fail. The logger must keep appending
+* to the active file, report the failure, and rotate once the reader is gone.
+*/
 static void test_log_rotation_rename_failure(void)
 {
     AcLogger logger;
@@ -733,7 +733,7 @@ static void test_scan_of_self_produces_events(void)
 }
 
 /* External linkage keeps the compiler from discarding the function whose
-   first byte the integrity test deliberately corrupts. */
+first byte the integrity test deliberately corrupts. */
 int ac_test_patch_victim(int value);
 
 int ac_test_patch_victim(int value)
@@ -786,7 +786,7 @@ static bool ac_test_integrity_setup(AcIntegrityFixture *fixture, const wchar_t *
     (void)GetWindowsDirectoryW(
         fixture->windows_directory,
         (UINT)(sizeof(fixture->windows_directory) /
-               sizeof(fixture->windows_directory[0])));
+            sizeof(fixture->windows_directory[0])));
 
     ac_policy_init_defaults(fixture->policy);
     fixture->policy->allow_root_count = 2u;
@@ -900,7 +900,7 @@ static const AcIntegrityBaseline *ac_test_find_integrity_baseline(
 }
 
 /* A clean process must produce no section findings: this is the false-positive
-   guard for relocation, import and delay-import normalisation. */
+guard for relocation, import and delay-import normalisation. */
 static void test_integrity_clean_process_has_no_findings(void)
 {
     AcIntegrityFixture fixture;
@@ -980,7 +980,7 @@ static void test_integrity_clean_process_has_no_findings(void)
 }
 
 /* Acceptance criterion: a single modified instruction byte in .text must be
-   reported with the exact RVA it occupies. */
+reported with the exact RVA it occupies. */
 static void test_integrity_reports_patched_text_rva(void)
 {
     AcIntegrityFixture fixture;
@@ -1045,7 +1045,7 @@ static void test_integrity_reports_patched_text_rva(void)
         line = (char *)malloc(line_capacity);
         AC_CHECK(line != NULL);
         while (line != NULL &&
-               fgets(line, (int)line_capacity, file) != NULL) {
+            fgets(line, (int)line_capacity, file) != NULL) {
             if (strstr(line, "\"event\":\"module_section_modified\"") == NULL) {
                 continue;
             }
@@ -1760,7 +1760,7 @@ static void test_integrity_reports_manifest_violation(void)
 }
 
 /* Signed with tools/manifest_tool.py (seed 00..1f); tests/test_manifest_tool.py
-   checks the same signature. */
+checks the same signature. */
 static const char g_signed_manifest_attributes[] =
     "ac-manifest-v2\n"
     "application test-app\n"
@@ -1947,7 +1947,7 @@ static void test_integrity_reports_manifest_size_and_path(void)
     AcScanStats stats;
 
     /* Size mismatch: decided from metadata. The integrity baseline is capped
-       below the file size, so the file is never read, yet it is reported. */
+    below the file size, so the file is never read, yet it is reported. */
     ac_manifest_init(&manifest);
     if (!ac_test_integrity_setup(&fixture, L"ac-manifest-size")) {
         AC_CHECK(false);
@@ -2002,7 +2002,7 @@ static void test_integrity_reports_manifest_size_and_path(void)
     ac_test_integrity_teardown(&fixture);
 
     /* The declared location, size, and digest all match: no violation for
-       the image (other loaded modules are simply not listed). */
+    the image (other loaded modules are simply not listed). */
     if (!ac_test_integrity_setup(&fixture, L"ac-manifest-authorized")) {
         AC_CHECK(false);
         ac_test_integrity_teardown(&fixture);
@@ -2094,9 +2094,9 @@ static uint64_t ac_test_thread_creation_time(HANDLE thread)
 }
 
 /*
- * Logs one thread observation through the scan correlation, against a
- * module range that contains its start address, and returns the log path.
- */
+* Logs one thread observation through the scan correlation, against a
+* module range that contains its start address, and returns the log path.
+*/
 static bool ac_test_correlate_thread_observation(
     const AcKernelThreadObservation *observation,
     const wchar_t *stem,
@@ -2173,10 +2173,10 @@ static void test_kernel_thread_exited_before_query(void)
     AC_CHECK(start_address == 0u && owner_pid == 0u);
 
     /*
-     * A real thread that returns at once, whose last handle is closed
-     * before the collector looks it up. Another thread can take the ID in
-     * between; that is the reuse case, so try again with a new thread.
-     */
+    * A real thread that returns at once, whose last handle is closed
+    * before the collector looks it up. Another thread can take the ID in
+    * between; that is the reuse case, so try again with a new thread.
+    */
     for (attempt = 0; attempt < 8u; ++attempt) {
         HANDLE thread = CreateThread(
             NULL,
@@ -2197,10 +2197,10 @@ static void test_kernel_thread_exited_before_query(void)
         CloseHandle(thread);
 
         /*
-         * The thread object, and with it the ID, goes away once the last
-         * reference to the exited thread is released; until then the
-         * collector correctly reads the real start address.
-         */
+        * The thread object, and with it the ID, goes away once the last
+        * reference to the exited thread is released; until then the
+        * collector correctly reads the real start address.
+        */
         for (poll = 0; poll < 250u; ++poll) {
             status = ac_kernel_resolve_thread_start(
                 thread_id,
@@ -2296,13 +2296,13 @@ static void test_kernel_thread_id_reused(void)
     CloseHandle(self);
 
     /*
-     * The thread ID names a thread of another process: a suspended child
-     * stands in for the process that received the recycled ID.
-     */
+    * The thread ID names a thread of another process: a suspended child
+    * stands in for the process that received the recycled ID.
+    */
     directory_length = GetSystemDirectoryW(command, MAX_PATH);
     if (directory_length == 0 || directory_length >= MAX_PATH ||
         wcscat_s(command, sizeof(command) / sizeof(command[0]),
-                 L"\\cmd.exe") != 0) {
+                L"\\cmd.exe") != 0) {
         AC_CHECK(false);
         return;
     }
@@ -2345,9 +2345,9 @@ static void test_kernel_thread_id_reused(void)
     CloseHandle(child.hProcess);
 
     /*
-     * Even when the foreign thread's address lies outside every module of
-     * the target, the observation must not become an unlinked start.
-     */
+    * Even when the foreign thread's address lies outside every module of
+    * the target, the observation must not become an unlinked start.
+    */
     memset(&observation, 0, sizeof(observation));
     observation.sequence = 4u;
     observation.thread_id = (uint32_t)child.dwThreadId;
@@ -2521,8 +2521,8 @@ int main(int argc, char **argv)
     }
 
     for (index = 0;
-         index < sizeof(g_test_cases) / sizeof(g_test_cases[0]);
-         ++index) {
+        index < sizeof(g_test_cases) / sizeof(g_test_cases[0]);
+        ++index) {
         const AcCoreTestCase *test_case = &g_test_cases[index];
 
         if (strcmp(argv[1], test_case->name) != 0) {

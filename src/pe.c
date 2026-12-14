@@ -55,9 +55,9 @@ static bool ac_pe_u32_at(const uint8_t *data, size_t size, uint64_t offset, uint
         return false;
     }
     *value_out = (uint32_t)data[offset] |
-                 ((uint32_t)data[offset + 1u] << 8) |
-                 ((uint32_t)data[offset + 2u] << 16) |
-                 ((uint32_t)data[offset + 3u] << 24);
+                ((uint32_t)data[offset + 1u] << 8) |
+                ((uint32_t)data[offset + 2u] << 16) |
+                ((uint32_t)data[offset + 3u] << 24);
     return true;
 }
 
@@ -220,7 +220,7 @@ bool ac_pe_section_is_executable(const AcPeSection *section)
         return false;
     }
     return (section->characteristics & AC_PE_SCN_MEM_EXECUTE) != 0 ||
-           (section->characteristics & AC_PE_SCN_CNT_CODE) != 0;
+        (section->characteristics & AC_PE_SCN_CNT_CODE) != 0;
 }
 
 const AcPeSection *ac_pe_find_section_by_rva(const AcPeImage *image, uint32_t rva)
@@ -585,7 +585,7 @@ AcPeStatus ac_pe_apply_relocations(
                     }
                     for (byte_index = 0; byte_index < 8u; ++byte_index) {
                         value |= (uint64_t)buffer[offset_in_section + byte_index] <<
-                                 (8u * byte_index);
+                                (8u * byte_index);
                     }
                     value = (uint64_t)(value + (uint64_t)delta);
                     for (byte_index = 0; byte_index < 8u; ++byte_index) {

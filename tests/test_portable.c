@@ -80,8 +80,8 @@ static void test_sha256_streaming(void)
     ac_sha256_final(&context, digest);
     ac_sha256_to_hex(digest, hex);
     AC_CHECK(strcmp(
-                 hex,
-                 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
+                hex,
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
 }
 
 static void test_json_escaping(void)
@@ -142,9 +142,9 @@ static void test_fnv1a(void)
     AC_CHECK(ac_fnv1a64("a", 1u) == 0xaf63dc4c8601ec8cull);
     AC_CHECK(ac_fnv1a64("foobar", 6u) == 0x85944171f73967e8ull);
     AC_CHECK(ac_fnv1a64_text_ci(AC_FNV1A64_OFFSET, "ABC") ==
-             ac_fnv1a64_text_ci(AC_FNV1A64_OFFSET, "abc"));
+            ac_fnv1a64_text_ci(AC_FNV1A64_OFFSET, "abc"));
     AC_CHECK(ac_fnv1a64_text(AC_FNV1A64_OFFSET, "ABC") !=
-             ac_fnv1a64_text(AC_FNV1A64_OFFSET, "abc"));
+            ac_fnv1a64_text(AC_FNV1A64_OFFSET, "abc"));
 }
 
 static void test_range_index(void)
@@ -366,7 +366,7 @@ static void ac_test_put_section(
 }
 
 /* Builds a minimal but structurally valid PE32+ image with one executable
-   section, one import address table and one DIR64 base relocation. */
+section, one import address table and one DIR64 base relocation. */
 static void ac_test_build_pe(uint8_t *buffer)
 {
     const size_t optional = AC_TEST_PE_OPTIONAL_OFFSET;
@@ -490,12 +490,12 @@ static void test_pe_materializes_and_rebases_section(void)
     AC_CHECK(ac_pe_materialize_section(&image, text, section_image, sizeof(section_image)) == AC_PE_OK);
     AC_CHECK(memcmp(section_image, buffer + AC_TEST_PE_TEXT_RAW, sizeof(section_image)) == 0);
     AC_CHECK(ac_test_get64(section_image, AC_TEST_PE_RELOC_TARGET) ==
-             AC_TEST_PE_IMAGE_BASE + AC_TEST_PE_TEXT_RVA);
+            AC_TEST_PE_IMAGE_BASE + AC_TEST_PE_TEXT_RVA);
 
     ac_pe_mask_init(&mask);
     AC_CHECK(ac_pe_apply_relocations(&image, text, section_image, delta, &mask) == AC_PE_OK);
     AC_CHECK(ac_test_get64(section_image, AC_TEST_PE_RELOC_TARGET) ==
-             AC_TEST_PE_IMAGE_BASE + AC_TEST_PE_TEXT_RVA + (uint64_t)delta);
+            AC_TEST_PE_IMAGE_BASE + AC_TEST_PE_TEXT_RVA + (uint64_t)delta);
     AC_CHECK(section_image[0] == 0x90u);
 
     /* A zero delta must leave the section untouched. */
@@ -567,8 +567,8 @@ static void test_pe_enumerates_iat_slots(void)
 }
 
 /* Every prefix of a valid image, and a set of corrupted headers, must be
-   rejected without reading outside the supplied buffer. Run under ASan this
-   is the bounds proof required by the acceptance criteria. */
+rejected without reading outside the supplied buffer. Run under ASan this
+is the bounds proof required by the acceptance criteria. */
 static void test_pe_rejects_malformed_input_without_overrun(void)
 {
     uint8_t buffer[AC_TEST_PE_SIZE];
@@ -692,7 +692,7 @@ static void test_pe_relocation_block_loop_is_bounded(void)
     ac_pe_mask_init(&mask);
     AC_CHECK(ac_pe_materialize_section(&image, text, section_image, sizeof(section_image)) == AC_PE_OK);
     AC_CHECK(ac_pe_apply_relocations(&image, text, section_image, 0x1000, &mask) ==
-             AC_PE_ERR_MALFORMED);
+            AC_PE_ERR_MALFORMED);
 
     /* An unknown relocation type must be masked rather than applied. */
     ac_pe_mask_clear(&mask);
@@ -710,7 +710,7 @@ static void test_pe_relocation_block_loop_is_bounded(void)
         ac_pe_mask_finalize(&mask);
         AC_CHECK(ac_pe_mask_covers(&mask, AC_TEST_PE_TEXT_RVA + AC_TEST_PE_RELOC_TARGET));
         AC_CHECK(ac_test_get64(section_image, AC_TEST_PE_RELOC_TARGET) ==
-                 AC_TEST_PE_IMAGE_BASE + AC_TEST_PE_TEXT_RVA);
+                AC_TEST_PE_IMAGE_BASE + AC_TEST_PE_TEXT_RVA);
     }
 
     ac_pe_mask_free(&mask);
@@ -805,7 +805,7 @@ static void ac_test_hex(const char *text, uint8_t *bytes, size_t count)
 
     for (index = 0; index < count; ++index) {
         bytes[index] = (uint8_t)((ac_test_nibble(text[index * 2u]) << 4u) |
-                                 ac_test_nibble(text[index * 2u + 1u]));
+                                ac_test_nibble(text[index * 2u + 1u]));
     }
 }
 
@@ -997,7 +997,7 @@ static const char g_manifest_v2_noncanonical[] =
     "d91e7d7be3ba51f76df1b13cb914708\n";
 
 /* Signed by tools/manifest_tool.py (seed A) with size= and path= attributes;
-   tests/test_manifest_tool.py checks the same bytes. */
+tests/test_manifest_tool.py checks the same bytes. */
 static const char g_manifest_v2_attributes[] =
     "ac-manifest-v2\n"
     "application game\n"
@@ -1092,18 +1092,18 @@ static void test_manifest_envelope_valid(void)
 
     memset(&sink, 0, sizeof(sink));
     AC_CHECK(ac_test_verify_manifest(
-                 g_manifest_v2_key_a,
-                 sizeof(g_manifest_v2_key_a) - 1u,
-                 keys,
-                 1u,
-                 1800000000u,
-                 7u,
-                 &envelope,
-                 &sink) == AC_MANIFEST_ENVELOPE_OK);
+                g_manifest_v2_key_a,
+                sizeof(g_manifest_v2_key_a) - 1u,
+                keys,
+                1u,
+                1800000000u,
+                7u,
+                &envelope,
+                &sink) == AC_MANIFEST_ENVELOPE_OK);
     AC_CHECK(strcmp(envelope.application, "game") == 0);
     AC_CHECK(strcmp(
-                 envelope.build_id,
-                 "abababababababababababababababababababababababababababababababab") == 0);
+                envelope.build_id,
+                "abababababababababababababababababababababababababababababababab") == 0);
     AC_CHECK(envelope.sequence == 7u);
     AC_CHECK(envelope.not_before == 1700000000u);
     AC_CHECK(envelope.not_after == 1900000000u);
@@ -1126,38 +1126,38 @@ static void test_manifest_envelope_rotation(void)
 
     memset(&sink, 0, sizeof(sink));
     AC_CHECK(ac_test_verify_manifest(
-                 g_manifest_v2_key_b,
-                 sizeof(g_manifest_v2_key_b) - 1u,
-                 both,
-                 2u,
-                 1800000000u,
-                 7u,
-                 &envelope,
-                 &sink) == AC_MANIFEST_ENVELOPE_OK);
+                g_manifest_v2_key_b,
+                sizeof(g_manifest_v2_key_b) - 1u,
+                both,
+                2u,
+                1800000000u,
+                7u,
+                &envelope,
+                &sink) == AC_MANIFEST_ENVELOPE_OK);
     AC_CHECK(envelope.sequence == 8u && strcmp(envelope.key_id, "24f6ed6acbfe1009") == 0);
 
     memset(&sink, 0, sizeof(sink));
     AC_CHECK(ac_test_verify_manifest(
-                 g_manifest_v2_key_a,
-                 sizeof(g_manifest_v2_key_a) - 1u,
-                 both,
-                 2u,
-                 1800000000u,
-                 0u,
-                 &envelope,
-                 &sink) == AC_MANIFEST_ENVELOPE_OK);
+                g_manifest_v2_key_a,
+                sizeof(g_manifest_v2_key_a) - 1u,
+                both,
+                2u,
+                1800000000u,
+                0u,
+                &envelope,
+                &sink) == AC_MANIFEST_ENVELOPE_OK);
 
     /* A retired key is removed from the trust set; its successor is unknown. */
     memset(&sink, 0, sizeof(sink));
     AC_CHECK(ac_test_verify_manifest(
-                 g_manifest_v2_key_b,
-                 sizeof(g_manifest_v2_key_b) - 1u,
-                 old_only,
-                 1u,
-                 1800000000u,
-                 0u,
-                 &envelope,
-                 &sink) == AC_MANIFEST_ENVELOPE_UNKNOWN_KEY);
+                g_manifest_v2_key_b,
+                sizeof(g_manifest_v2_key_b) - 1u,
+                old_only,
+                1u,
+                1800000000u,
+                0u,
+                &envelope,
+                &sink) == AC_MANIFEST_ENVELOPE_UNKNOWN_KEY);
     AC_CHECK(sink.modules == 0u && envelope.entry_count == 0u);
 }
 
@@ -1180,28 +1180,28 @@ static void test_manifest_envelope_tamper(void)
     copy[(size_t)(digit - g_manifest_v2_key_a) + 7u] = '3';
     memset(&sink, 0, sizeof(sink));
     AC_CHECK(ac_test_verify_manifest(
-                 copy, length, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
-             AC_MANIFEST_ENVELOPE_BAD_SIGNATURE);
+                copy, length, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
+            AC_MANIFEST_ENVELOPE_BAD_SIGNATURE);
     AC_CHECK(sink.modules == 0u);
 
     memcpy(copy, g_manifest_v2_key_a, sizeof(copy));
     copy[length - 2u] = copy[length - 2u] == '0' ? '1' : '0';
     AC_CHECK(ac_test_verify_manifest(
-                 copy, length, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
-             AC_MANIFEST_ENVELOPE_BAD_SIGNATURE);
+                copy, length, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
+            AC_MANIFEST_ENVELOPE_BAD_SIGNATURE);
 
     /* An uppercase digit is a malformed signature encoding, not a bad signature. */
     memcpy(copy, g_manifest_v2_key_a, sizeof(copy));
     copy[length - 2u] = 'E';
     AC_CHECK(ac_test_verify_manifest(
-                 copy, length, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
-             AC_MANIFEST_ENVELOPE_MALFORMED);
+                copy, length, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
+            AC_MANIFEST_ENVELOPE_MALFORMED);
 
     memcpy(copy, g_manifest_v2_key_a, sizeof(copy));
     copy[(size_t)(signature - g_manifest_v2_key_a) + 18u] = '0';
     AC_CHECK(ac_test_verify_manifest(
-                 copy, length, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
-             AC_MANIFEST_ENVELOPE_UNKNOWN_KEY);
+                copy, length, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
+            AC_MANIFEST_ENVELOPE_UNKNOWN_KEY);
 }
 
 static void test_manifest_envelope_validity(void)
@@ -1213,18 +1213,18 @@ static void test_manifest_envelope_validity(void)
 
     memset(&sink, 0, sizeof(sink));
     AC_CHECK(ac_test_verify_manifest(
-                 g_manifest_v2_key_a, length, keys, 1u, 1699999999u, 0u, &envelope, &sink) ==
-             AC_MANIFEST_ENVELOPE_NOT_YET_VALID);
+                g_manifest_v2_key_a, length, keys, 1u, 1699999999u, 0u, &envelope, &sink) ==
+            AC_MANIFEST_ENVELOPE_NOT_YET_VALID);
     AC_CHECK(ac_test_verify_manifest(
-                 g_manifest_v2_key_a, length, keys, 1u, 1700000000u, 0u, &envelope, &sink) ==
-             AC_MANIFEST_ENVELOPE_OK);
+                g_manifest_v2_key_a, length, keys, 1u, 1700000000u, 0u, &envelope, &sink) ==
+            AC_MANIFEST_ENVELOPE_OK);
     memset(&sink, 0, sizeof(sink));
     AC_CHECK(ac_test_verify_manifest(
-                 g_manifest_v2_key_a, length, keys, 1u, 1900000000u, 0u, &envelope, &sink) ==
-             AC_MANIFEST_ENVELOPE_EXPIRED);
+                g_manifest_v2_key_a, length, keys, 1u, 1900000000u, 0u, &envelope, &sink) ==
+            AC_MANIFEST_ENVELOPE_EXPIRED);
     AC_CHECK(ac_test_verify_manifest(
-                 g_manifest_v2_key_a, length, keys, 1u, 1800000000u, 8u, &envelope, &sink) ==
-             AC_MANIFEST_ENVELOPE_ROLLBACK);
+                g_manifest_v2_key_a, length, keys, 1u, 1800000000u, 8u, &envelope, &sink) ==
+            AC_MANIFEST_ENVELOPE_ROLLBACK);
     AC_CHECK(sink.modules == 0u && sink.drivers == 0u);
     AC_CHECK(strcmp(ac_manifest_envelope_status_name(AC_MANIFEST_ENVELOPE_ROLLBACK), "rollback") == 0);
 }
@@ -1239,35 +1239,35 @@ static void test_manifest_envelope_malformed(void)
 
     memset(&sink, 0, sizeof(sink));
     AC_CHECK(ac_test_verify_manifest(
-                 g_manifest_v2_noncanonical,
-                 sizeof(g_manifest_v2_noncanonical) - 1u,
-                 keys,
-                 1u,
-                 1800000000u,
-                 0u,
-                 &envelope,
-                 &sink) == AC_MANIFEST_ENVELOPE_MALFORMED);
+                g_manifest_v2_noncanonical,
+                sizeof(g_manifest_v2_noncanonical) - 1u,
+                keys,
+                1u,
+                1800000000u,
+                0u,
+                &envelope,
+                &sink) == AC_MANIFEST_ENVELOPE_MALFORMED);
     AC_CHECK(ac_test_verify_manifest(
-                 g_manifest_v2_key_a, length - 1u, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
-             AC_MANIFEST_ENVELOPE_MALFORMED);
+                g_manifest_v2_key_a, length - 1u, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
+            AC_MANIFEST_ENVELOPE_MALFORMED);
     AC_CHECK(ac_test_verify_manifest(
-                 g_manifest_v2_key_a, 0u, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
-             AC_MANIFEST_ENVELOPE_MALFORMED);
+                g_manifest_v2_key_a, 0u, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
+            AC_MANIFEST_ENVELOPE_MALFORMED);
     AC_CHECK(ac_test_verify_manifest(
-                 g_manifest_v2_key_a, length, keys, 0u, 1800000000u, 0u, &envelope, &sink) ==
-             AC_MANIFEST_ENVELOPE_MALFORMED);
+                g_manifest_v2_key_a, length, keys, 0u, 1800000000u, 0u, &envelope, &sink) ==
+            AC_MANIFEST_ENVELOPE_MALFORMED);
 
     memcpy(copy, g_manifest_v2_key_a, length);
     copy[14] = '\r';
     AC_CHECK(ac_test_verify_manifest(
-                 copy, length, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
-             AC_MANIFEST_ENVELOPE_MALFORMED);
+                copy, length, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
+            AC_MANIFEST_ENVELOPE_MALFORMED);
 
     memset(&sink, 0, sizeof(sink));
     sink.reject_after = 2u;
     AC_CHECK(ac_test_verify_manifest(
-                 g_manifest_v2_key_a, length, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
-             AC_MANIFEST_ENVELOPE_ENTRY_REJECTED);
+                g_manifest_v2_key_a, length, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
+            AC_MANIFEST_ENVELOPE_ENTRY_REJECTED);
     AC_CHECK(envelope.entry_count == 0u);
 }
 
@@ -1282,8 +1282,8 @@ static void test_manifest_envelope_attributes(void)
 
     memset(&sink, 0, sizeof(sink));
     AC_CHECK(ac_test_verify_manifest(
-                 g_manifest_v2_attributes, length, keys, 1u, 1800000000u, 9u, &envelope, &sink) ==
-             AC_MANIFEST_ENVELOPE_OK);
+                g_manifest_v2_attributes, length, keys, 1u, 1800000000u, 9u, &envelope, &sink) ==
+            AC_MANIFEST_ENVELOPE_OK);
     AC_CHECK(envelope.entry_count == 4u && sink.modules == 3u && sink.drivers == 1u);
 
     AC_CHECK(strcmp(sink.entries[0].file_name, "game.exe") == 0);
@@ -1308,8 +1308,8 @@ static void test_manifest_envelope_attributes(void)
         copy[(size_t)(size_text - g_manifest_v2_attributes) + 5u] = '5';
         memset(&sink, 0, sizeof(sink));
         AC_CHECK(ac_test_verify_manifest(
-                     copy, length, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
-                 AC_MANIFEST_ENVELOPE_BAD_SIGNATURE);
+                    copy, length, keys, 1u, 1800000000u, 0u, &envelope, &sink) ==
+                AC_MANIFEST_ENVELOPE_BAD_SIGNATURE);
         AC_CHECK(sink.modules == 0u);
     }
 }
@@ -1349,7 +1349,7 @@ static size_t ac_test_render_entry(
 }
 
 /* Runs tests/fixtures/manifest_entry_cases.txt, which tests/test_manifest_tool.py
-   runs through the Python tool as well. */
+runs through the Python tool as well. */
 static void test_manifest_envelope_entry_grammar(void)
 {
     FILE *file = fopen(AC_TEST_SOURCE_DIR "/tests/fixtures/manifest_entry_cases.txt", "rb");
@@ -1399,7 +1399,7 @@ static void test_manifest_envelope_entry_grammar(void)
 }
 
 /* JSON Lines logger shared by the Linux and macOS collectors. The tests write
- * into the CTest working directory under names unique to each case. */
+* into the CTest working directory under names unique to each case. */
 
 #define AC_TEST_TIMESTAMP "2026-01-02T03:04:05.006Z"
 #define AC_TEST_CHAIN_MARKER ",\"chain\":\""
@@ -1497,10 +1497,10 @@ static void ac_test_remove_generations(const char *path, unsigned int generation
 }
 
 /*
- * Re-derives chain[i] = SHA256(chain[i-1] || body[i]) and the sequence of
- * every line, as tools/verify_log.py does. The state carries over to the next
- * file so that generations can be checked oldest first.
- */
+* Re-derives chain[i] = SHA256(chain[i-1] || body[i]) and the sequence of
+* every line, as tools/verify_log.py does. The state carries over to the next
+* file so that generations can be checked oldest first.
+*/
 static bool ac_test_verify_jsonl_file(const char *path, AcTestChainState *state)
 {
     const size_t marker_length = strlen(AC_TEST_CHAIN_MARKER);
@@ -1550,7 +1550,7 @@ static bool ac_test_verify_jsonl_file(const char *path, AcTestChainState *state)
             ++state->segment_markers;
         }
         if (strstr(cursor,
-                   "\"details\":{\"dropped\":true,\"reason\":\"details_too_large\"}") !=
+                "\"details\":{\"dropped\":true,\"reason\":\"details_too_large\"}") !=
             NULL) {
             ++state->placeholders;
         }
@@ -1581,7 +1581,7 @@ static bool ac_test_last_chain(const char *path, uint8_t chain[AC_SHA256_DIGEST_
     }
     for (index = 0; index < AC_SHA256_DIGEST_SIZE; ++index) {
         chain[index] = (uint8_t)((ac_test_nibble(last[index * 2u]) << 4u) |
-                                 ac_test_nibble(last[index * 2u + 1u]));
+                                ac_test_nibble(last[index * 2u + 1u]));
     }
     free(content);
     return true;
@@ -1629,7 +1629,7 @@ static void test_jsonl_log_chain(void)
         AC_CHECK(strncmp(content, first_line, sizeof(first_line) - 1u) == 0);
         AC_CHECK(strstr(content,
                         "\"event\":\"ev\\\"il\\n\\ufffd\",\"pid\":-1,\"details\":{}") !=
-                 NULL);
+                NULL);
         free(content);
     }
 
@@ -1860,8 +1860,8 @@ int main(int argc, char **argv)
     }
 
     for (index = 0;
-         index < sizeof(g_test_cases) / sizeof(g_test_cases[0]);
-         ++index) {
+        index < sizeof(g_test_cases) / sizeof(g_test_cases[0]);
+        ++index) {
         const AcPortableTestCase *test_case = &g_test_cases[index];
 
         if (strcmp(argv[1], test_case->name) != 0) {

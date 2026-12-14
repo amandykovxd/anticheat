@@ -2,9 +2,9 @@
 #define AC_FUZZ_COMMON_H
 
 /*
- * Helpers shared by the libFuzzer harnesses in this directory. Nothing here
- * is linked into a shipped binary.
- */
+* Helpers shared by the libFuzzer harnesses in this directory. Nothing here
+* is linked into a shipped binary.
+*/
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -13,7 +13,7 @@
 #include <stdlib.h>
 
 /* An invariant violation is a finding: report it and abort so the fuzzer
-   records the input. Sanitizers cover memory errors; this covers logic. */
+records the input. Sanitizers cover memory errors; this covers logic. */
 #define AC_FUZZ_CHECK(expression)                                              \
     do {                                                                       \
         if (!(expression)) {                                                   \
@@ -63,10 +63,10 @@ static inline uint64_t ac_fuzz_read(AcFuzzReader *reader, unsigned int byte_coun
 }
 
 /*
- * Length of the well-formed UTF-8 sequence at text[0..length), or 0. Written
- * from the table of well-formed byte sequences (Unicode 15, table 3-7) rather
- * than by decoding, so it is independent of the decoders under test.
- */
+* Length of the well-formed UTF-8 sequence at text[0..length), or 0. Written
+* from the table of well-formed byte sequences (Unicode 15, table 3-7) rather
+* than by decoding, so it is independent of the decoders under test.
+*/
 static inline size_t ac_fuzz_utf8_sequence(const uint8_t *text, size_t length)
 {
     uint8_t lead;

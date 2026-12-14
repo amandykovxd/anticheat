@@ -3,11 +3,11 @@
 #include <string.h>
 
 /*
- * Field and group arithmetic follows the public-domain TweetNaCl layout:
- * GF(2^255 - 19) elements are sixteen signed 16-bit limbs held in int64_t.
- * Shifts of possibly negative values are expressed as floor division so the
- * code has no implementation-defined or undefined shift behavior.
- */
+* Field and group arithmetic follows the public-domain TweetNaCl layout:
+* GF(2^255 - 19) elements are sixteen signed 16-bit limbs held in int64_t.
+* Shifts of possibly negative values are expressed as floor division so the
+* code has no implementation-defined or undefined shift behavior.
+*/
 
 typedef int64_t AcGf[16];
 

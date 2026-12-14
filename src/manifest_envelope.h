@@ -51,15 +51,15 @@ typedef struct AcManifestEnvelope {
 } AcManifestEnvelope;
 
 /*
- * One entry line:
- *
- *   <kind> SP <sha256> SP <file-name> [SP "size=" <decimal>] [SP "path=" <rel-path>]
- *
- * `file_name` is NUL-terminated UTF-8 without path separators. `has_size`
- * and `size` carry the optional exact file size in bytes. `path` is empty
- * when absent; otherwise it is the '/'-separated path of the file relative
- * to the application directory, and its last segment equals `file_name`.
- */
+* One entry line:
+*
+*   <kind> SP <sha256> SP <file-name> [SP "size=" <decimal>] [SP "path=" <rel-path>]
+*
+* `file_name` is NUL-terminated UTF-8 without path separators. `has_size`
+* and `size` carry the optional exact file size in bytes. `path` is empty
+* when absent; otherwise it is the '/'-separated path of the file relative
+* to the application directory, and its last segment equals `file_name`.
+*/
 typedef struct AcManifestEnvelopeEntry {
     AcManifestEnvelopeEntryKind kind;
     uint8_t sha256[AC_SHA256_DIGEST_SIZE];
@@ -70,30 +70,30 @@ typedef struct AcManifestEnvelopeEntry {
 } AcManifestEnvelopeEntry;
 
 /*
- * Receives one entry after the signature, validity window, and rollback floor
- * have been accepted. Returning false aborts with
- * AC_MANIFEST_ENVELOPE_ENTRY_REJECTED.
- */
+* Receives one entry after the signature, validity window, and rollback floor
+* have been accepted. Returning false aborts with
+* AC_MANIFEST_ENVELOPE_ENTRY_REJECTED.
+*/
 typedef bool (*AcManifestEnvelopeEntryCallback)(
     void *user,
     const AcManifestEnvelopeEntry *entry);
 
 /*
- * Parses one entry line, without its LF, by the grammar above. Used by
- * ac_manifest_envelope_verify after the signature is accepted; exposed so the
- * grammar can be tested and fuzzed without signing. `entry_out` is zeroed on
- * failure.
- */
+* Parses one entry line, without its LF, by the grammar above. Used by
+* ac_manifest_envelope_verify after the signature is accepted; exposed so the
+* grammar can be tested and fuzzed without signing. `entry_out` is zeroed on
+* failure.
+*/
 bool ac_manifest_envelope_parse_entry(
     const char *text,
     size_t length,
     AcManifestEnvelopeEntry *entry_out);
 
 /*
- * Verifies an ac-manifest-v2 document. The signature is checked before any
- * field of the signed body is interpreted. On any failure, entries already
- * delivered to the callback must be discarded by the caller.
- */
+* Verifies an ac-manifest-v2 document. The signature is checked before any
+* field of the signed body is interpreted. On any failure, entries already
+* delivered to the callback must be discarded by the caller.
+*/
 AcManifestEnvelopeStatus ac_manifest_envelope_verify(
     const uint8_t *data,
     size_t size,

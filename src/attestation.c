@@ -235,8 +235,8 @@ bool ac_collector_attest(
     result->mapped_matches_disk = true;
 
     for (section_index = 0;
-         section_index < image.section_count;
-         ++section_index) {
+        section_index < image.section_count;
+        ++section_index) {
         const AcPeSection *section = &image.sections[section_index];
         uint8_t *expected;
         uint8_t *observed;

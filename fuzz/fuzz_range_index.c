@@ -1,14 +1,14 @@
 /*
- * Differential fuzzer for the two interval sets the collectors rely on:
- *  - AcRangeIndex (ranges.c), which decides whether executable memory lies
- *    inside a known module; a wrong "contained" hides injected code;
- *  - AcPeMask (pe.c), the RVA ranges excluded from integrity comparison; a
- *    wrong "covered" hides a patch.
- *
- * Input is a stream of operations (add, query, finalize, clear) on both sets.
- * Every answer is compared with a brute-force model over the ranges that were
- * added, and the finalized layouts are checked to be sorted and disjoint.
- */
+* Differential fuzzer for the two interval sets the collectors rely on:
+*  - AcRangeIndex (ranges.c), which decides whether executable memory lies
+*    inside a known module; a wrong "contained" hides injected code;
+*  - AcPeMask (pe.c), the RVA ranges excluded from integrity comparison; a
+*    wrong "covered" hides a patch.
+*
+* Input is a stream of operations (add, query, finalize, clear) on both sets.
+* Every answer is compared with a brute-force model over the ranges that were
+* added, and the finalized layouts are checked to be sorted and disjoint.
+*/
 
 #include "fuzz_common.h"
 #include "pe.h"

@@ -56,9 +56,9 @@ static bool ac_is_executable_protection(DWORD protection)
     const DWORD base = protection & 0xffu;
 
     return base == PAGE_EXECUTE ||
-           base == PAGE_EXECUTE_READ ||
-           base == PAGE_EXECUTE_READWRITE ||
-           base == PAGE_EXECUTE_WRITECOPY;
+        base == PAGE_EXECUTE_READ ||
+        base == PAGE_EXECUTE_READWRITE ||
+        base == PAGE_EXECUTE_WRITECOPY;
 }
 
 static bool ac_is_writable_executable(DWORD protection)
@@ -250,7 +250,7 @@ bool ac_path_is_under(const wchar_t *path, const wchar_t *directory)
 
     directory_length = wcslen(directory);
     while (directory_length > 0 &&
-           (directory[directory_length - 1] == L'\\' ||
+        (directory[directory_length - 1] == L'\\' ||
             directory[directory_length - 1] == L'/')) {
         --directory_length;
     }
@@ -261,8 +261,8 @@ bool ac_path_is_under(const wchar_t *path, const wchar_t *directory)
     }
 
     return path[directory_length] == L'\0' ||
-           path[directory_length] == L'\\' ||
-           path[directory_length] == L'/';
+        path[directory_length] == L'\\' ||
+        path[directory_length] == L'/';
 }
 
 bool ac_path_is_under_any(
@@ -300,7 +300,7 @@ bool ac_dispatch_watch_parse(
 
     if (specification == NULL || watch_out == NULL ||
         (kind != AC_DISPATCH_FUNCTION_POINTER &&
-         kind != AC_DISPATCH_OBJECT_VTABLE)) {
+        kind != AC_DISPATCH_OBJECT_VTABLE)) {
         return false;
     }
     plus = wcschr(specification, L'+');
@@ -898,9 +898,9 @@ static void ac_scan_memory_regions(
     }
 
     for (sample_index = 0;
-         sample_count < AC_MAX_REGION_EVENTS_PER_SCAN &&
-         sample_index < prefix_count;
-         ++sample_index) {
+        sample_count < AC_MAX_REGION_EVENTS_PER_SCAN &&
+        sample_index < prefix_count;
+        ++sample_index) {
         samples[sample_count++] = prefix_samples[sample_index];
     }
     if (suspicious_seen > sample_count) {
@@ -1000,12 +1000,12 @@ static bool ac_read_remote_pointer(
 
     *value_out = 0;
     return ReadProcessMemory(
-               process,
-               (LPCVOID)address,
-               value_out,
-               sizeof(*value_out),
-               &read_bytes) &&
-           read_bytes == sizeof(*value_out);
+            process,
+            (LPCVOID)address,
+            value_out,
+            sizeof(*value_out),
+            &read_bytes) &&
+        read_bytes == sizeof(*value_out);
 }
 
 static void ac_report_dispatch_watch(
@@ -1101,8 +1101,8 @@ static void ac_scan_dispatch_watches(
     size_t findings_reported = 0;
 
     for (watch_index = 0;
-         watch_index < context->policy.dispatch_watch_count;
-         ++watch_index) {
+        watch_index < context->policy.dispatch_watch_count;
+        ++watch_index) {
         const AcDispatchWatch *watch =
             &context->policy.dispatch_watches[watch_index];
         const AcModule *module = ac_find_module_by_name(
@@ -1405,10 +1405,10 @@ bool ac_scan_process(
             stats.integrity_modules_skipped,
             stats.dispatch_targets_unavailable,
             (context->modules.count == 0 ||
-             stats.query_failures > 0 ||
-             stats.read_failures > 0 ||
-             stats.integrity_modules_unavailable > 0 ||
-             stats.integrity_unreadable_blocks > 0)
+            stats.query_failures > 0 ||
+            stats.read_failures > 0 ||
+            stats.integrity_modules_unavailable > 0 ||
+            stats.integrity_unreadable_blocks > 0)
                 ? "true"
                 : "false");
         ac_log_event(

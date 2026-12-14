@@ -209,9 +209,9 @@ bool ac_kernel_client_get_stats(
             AC_DRIVER_PROTOCOL_VERSION ||
         stats_out->queue_capacity != client->version.queue_capacity ||
         (client->session_registered &&
-         stats_out->session_id != client->session_id) ||
+        stats_out->session_id != client->session_id) ||
         (!client->session_registered &&
-         stats_out->session_id != 0)) {
+        stats_out->session_id != 0)) {
         SetLastError(ERROR_INVALID_DATA);
         return false;
     }
@@ -399,10 +399,10 @@ AcThreadStartStatus ac_kernel_classify_thread_start(
 
     if (thread == NULL) {
         /*
-         * OpenThread reports a thread ID that no longer names a thread
-         * object as ERROR_INVALID_PARAMETER: the thread exited and every
-         * handle to it was closed before the queue was drained.
-         */
+        * OpenThread reports a thread ID that no longer names a thread
+        * object as ERROR_INVALID_PARAMETER: the thread exited and every
+        * handle to it was closed before the queue was drained.
+        */
         switch (open_error) {
             case ERROR_INVALID_PARAMETER:
                 return AC_THREAD_START_THREAD_EXITED;
@@ -414,12 +414,12 @@ AcThreadStartStatus ac_kernel_classify_thread_start(
     }
 
     /*
-     * The driver reports only the thread ID, and the collector looks it up
-     * one poll interval or more after the callback ran. By then the thread
-     * can have exited and the ID can name another thread, in this process or
-     * in another one. The handle pins one thread object, so each check below
-     * applies to the thread whose start address is read.
-     */
+    * The driver reports only the thread ID, and the collector looks it up
+    * one poll interval or more after the callback ran. By then the thread
+    * can have exited and the ID can name another thread, in this process or
+    * in another one. The handle pins one thread object, so each check below
+    * applies to the thread whose start address is read.
+    */
     owner_pid = GetProcessIdOfThread(thread);
     if (owner_pid == 0) {
         return AC_THREAD_START_QUERY_FAILED;
@@ -533,12 +533,12 @@ const char *ac_kernel_registration_failure_reason(
     bool target_exited)
 {
     /*
-     * The driver rejects a target that has already exited with
-     * STATUS_PROCESS_IS_TERMINATING, which Win32 reports as
-     * ERROR_ACCESS_DENIED, the same code as a session conflict. The
-     * collector holds a SYNCHRONIZE handle to the target, so it tells the
-     * two apart by whether that process has exited.
-     */
+    * The driver rejects a target that has already exited with
+    * STATUS_PROCESS_IS_TERMINATING, which Win32 reports as
+    * ERROR_ACCESS_DENIED, the same code as a session conflict. The
+    * collector holds a SYNCHRONIZE handle to the target, so it tells the
+    * two apart by whether that process has exited.
+    */
     if (target_exited) {
         return "target_exited";
     }
@@ -565,7 +565,7 @@ void ac_log_kernel_event(
 
     if (event->type == AC_DRIVER_EVENT_TARGET_CHANGED &&
         (event->flags &
-         AC_DRIVER_EVENT_FLAG_PREVIOUS_SESSION_ABANDONED) != 0) {
+        AC_DRIVER_EVENT_FLAG_PREVIOUS_SESSION_ABANDONED) != 0) {
         (void)snprintf(
             details,
             sizeof(details),
@@ -711,10 +711,10 @@ static void ac_kernel_client_observe_thread(
     }
 
     /*
-     * The callback timestamp and the thread's creation time are both read
-     * from the system clock while the thread is being created, so a thread
-     * created at a different time holds a reused ID.
-     */
+    * The callback timestamp and the thread's creation time are both read
+    * from the system clock while the thread is being created, so a thread
+    * created at a different time holds a reused ID.
+    */
     status = ac_kernel_resolve_thread_start(
         (DWORD)event->parent_process_id,
         target_pid,
@@ -1189,11 +1189,11 @@ void ac_kernel_client_correlate_scan(
             }
 
             /*
-             * A resolved start outside every module is evidence. A thread
-             * that exited, or whose ID now names a different thread, left
-             * nothing to inspect: that is a coverage gap recorded at info.
-             * A live thread that could not be queried stays low.
-             */
+            * A resolved start outside every module is evidence. A thread
+            * that exited, or whose ID now names a different thread, left
+            * nothing to inspect: that is a coverage gap recorded at info.
+            * A live thread that could not be queried stays low.
+            */
             switch (status) {
                 case AC_THREAD_START_RESOLVED:
                     severity = AC_SEVERITY_HIGH;

@@ -18,8 +18,12 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from telemetry_shipper import ReceiverClient, RemoteRejectedError
-from transport_common import ProtocolError, require_integer, require_sha256, require_string
-
+from transport_common import (
+    ProtocolError,
+    require_integer,
+    require_sha256,
+    require_string,
+)
 
 MAX_COMMAND_ARGUMENTS = 256
 MAX_ARGUMENT_LENGTH = 32_768
@@ -126,13 +130,11 @@ def _spool_server_session(database: Path) -> str | None:
     connection = sqlite3.connect(database)
     connection.row_factory = sqlite3.Row
     try:
-        row = connection.execute(
-            """
+        row = connection.execute("""
             SELECT server_session_id FROM local_sessions
-             WHERE server_session_id IS NOT NULL
-             ORDER BY created_at_ms DESC LIMIT 1
-            """
-        ).fetchone()
+            WHERE server_session_id IS NOT NULL
+            ORDER BY created_at_ms DESC LIMIT 1
+            """).fetchone()
     except sqlite3.Error:
         return None
     finally:
@@ -153,7 +155,9 @@ class WatchdogSupervisor:
         restart_limit: int = 3,
         restart_window_ms: int = 60_000,
         process_factory: Callable[[tuple[str, ...]], ChildProcess] | None = None,
-        argument_resolver: Callable[[str, tuple[str, ...]], tuple[str, ...]] | None = None,
+        argument_resolver: (
+            Callable[[str, tuple[str, ...]], tuple[str, ...]] | None
+        ) = None,
         clock: Callable[[], int] = _now_ms,
         log: Callable[[str], None] = _log_stderr,
     ) -> None:
@@ -394,9 +398,7 @@ class WatchdogSupervisor:
                 terminal_state = (
                     "target_exit"
                     if role == "collector" and exit_code == 0
-                    else "collector_loss"
-                    if role == "collector"
-                    else "shipper_loss"
+                    else "collector_loss" if role == "collector" else "shipper_loss"
                 )
                 self._queue_terminal(
                     session_id,
@@ -503,7 +505,9 @@ def _attested_arguments(
     argv: tuple[str, ...],
     challenge_provider: Callable[[], dict[str, Any]],
 ) -> tuple[str, ...]:
-    present = [placeholder for placeholder in ATTESTATION_PLACEHOLDERS if placeholder in argv]
+    present = [
+        placeholder for placeholder in ATTESTATION_PLACEHOLDERS if placeholder in argv
+    ]
     if not present:
         return argv
     if role != "collector" or set(present) != set(ATTESTATION_PLACEHOLDERS):
@@ -517,7 +521,10 @@ def _attested_arguments(
     expected_lengths = {"challenge_id": 32, "nonce": 64, "session_id": 32}
     for placeholder, field in ATTESTATION_PLACEHOLDERS.items():
         value = require_string(challenge.get(field), field, expected_lengths[field])
-        if len(value) != expected_lengths[field] or re.fullmatch(r"[0-9a-f]+", value) is None:
+        if (
+            len(value) != expected_lengths[field]
+            or re.fullmatch(r"[0-9a-f]+", value) is None
+        ):
             raise WatchdogError(f"receiver returned an invalid {field}")
         replacements[placeholder] = value
     return tuple(replacements.get(argument, argument) for argument in argv)
@@ -546,7 +553,9 @@ def main() -> int:
         source_log = Path(require_string(config.get("source_log"), "source_log"))
         spool = Path(require_string(config.get("spool"), "spool"))
         endpoint = require_string(config.get("endpoint"), "endpoint")
-        token_env = require_string(config.get("token_env", "AC_RECEIVER_TOKEN"), "token_env")
+        token_env = require_string(
+            config.get("token_env", "AC_RECEIVER_TOKEN"), "token_env"
+        )
         token = os.environ.get(token_env, "")
         if len(token) < 32:
             raise WatchdogError(f"{token_env} must contain at least 32 characters")

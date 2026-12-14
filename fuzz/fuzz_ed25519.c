@@ -1,15 +1,15 @@
 /*
- * Fuzzes the Ed25519 verifier that gates signed manifests (ed25519.c).
- *
- * 1. Hostile inputs: the first 96 bytes are taken as signature || public key
- *    and the rest as the message. Verification must terminate without
- *    undefined behavior (UBSan) and give the same answer through
- *    ac_ed25519_verify and ac_ed25519_verify_parts split at any point.
- * 2. Round trip: a key derived from the input signs the input. The signature
- *    must verify, also when the message is split into prefix and body at an
- *    input-chosen point; it must be rejected for a message differing in one
- *    byte and when S is replaced by S + L (malleability).
- */
+* Fuzzes the Ed25519 verifier that gates signed manifests (ed25519.c).
+*
+* 1. Hostile inputs: the first 96 bytes are taken as signature || public key
+*    and the rest as the message. Verification must terminate without
+*    undefined behavior (UBSan) and give the same answer through
+*    ac_ed25519_verify and ac_ed25519_verify_parts split at any point.
+* 2. Round trip: a key derived from the input signs the input. The signature
+*    must verify, also when the message is split into prefix and body at an
+*    input-chosen point; it must be rejected for a message differing in one
+*    byte and when S is replaced by S + L (malleability).
+*/
 
 #include "ed25519.h"
 #include "ed25519_sign.h"

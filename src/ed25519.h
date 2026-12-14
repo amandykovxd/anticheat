@@ -23,11 +23,11 @@ void ac_sha512_final(AcSha512 *context, uint8_t digest[AC_SHA512_DIGEST_SIZE]);
 void ac_sha512(const void *data, size_t length, uint8_t digest[AC_SHA512_DIGEST_SIZE]);
 
 /*
- * Verifies a pure Ed25519 signature (RFC 8032, section 5.1.7). Signatures
- * whose scalar S is not reduced modulo the group order and public keys that
- * do not decode to a curve point are rejected. Verification is not constant
- * time; it processes only public inputs.
- */
+* Verifies a pure Ed25519 signature (RFC 8032, section 5.1.7). Signatures
+* whose scalar S is not reduced modulo the group order and public keys that
+* do not decode to a curve point are rejected. Verification is not constant
+* time; it processes only public inputs.
+*/
 bool ac_ed25519_verify(
     const uint8_t signature[AC_ED25519_SIGNATURE_SIZE],
     const void *message,

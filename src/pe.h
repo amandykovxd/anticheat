@@ -97,7 +97,7 @@ AcPeStatus ac_pe_materialize_section(
     uint32_t output_size);
 
 /* Rebase a materialized section. Relocation forms this build cannot apply are
-   added to `mask` so they are excluded from comparison instead of misreported. */
+added to `mask` so they are excluded from comparison instead of misreported. */
 AcPeStatus ac_pe_apply_relocations(
     const AcPeImage *image,
     const AcPeSection *section,

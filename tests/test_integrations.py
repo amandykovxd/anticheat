@@ -5,16 +5,16 @@ The Unity, Godot and Unreal examples cannot be compiled on CI runners, so this
 suite checks what can drift silently instead:
 
 - every collector flag they pass is parsed by src/main.c and listed in its
-  --help text, with the same value/boolean shape the examples assume;
+--help text, with the same value/boolean shape the examples assume;
 - every shipper, receiver and backend flag in their code and docs exists;
 - every receiver route the docs mention is served by
-  tools/reference_receiver.py, with the credential the docs claim;
+tools/reference_receiver.py, with the credential the docs claim;
 - integrations/backend/game_backend.py works against a real receiver process;
 - docs/indie-quickstart.md uses only flags, routes and release assets that
-  exist;
+exist;
 - tools/package_engine_integrations.py puts the collector where each engine's
-  code looks for it, and the Unity package is valid for a git URL or tarball
-  install.
+code looks for it, and the Unity package is valid for a git URL or tarball
+install.
 """
 
 from __future__ import annotations
@@ -51,19 +51,32 @@ EXTERNAL_TOOL_FLAGS = COSIGN_FLAGS | GIT_CLONE_FLAGS
 
 ENGINE_SOURCES = {
     "unity": sorted((INTEGRATIONS / "unity" / "Runtime").glob("*.cs")),
-    "godot": sorted((INTEGRATIONS / "godot" / "addons" / "anticheat_telemetry").glob("*.gd")),
+    "godot": sorted(
+        (INTEGRATIONS / "godot" / "addons" / "anticheat_telemetry").glob("*.gd")
+    ),
     "unreal": sorted((INTEGRATIONS / "unreal").rglob("*.cpp"))
     + sorted((INTEGRATIONS / "unreal").rglob("*.h")),
 }
 # What every engine example passes to anticheat.exe and to the shipper.
 COLLECTOR_FLAGS_USED = {
-    "--pid", "--log", "--quiet", "--interval-ms", "--kernel", "--require-kernel",
-    "--attestation-challenge", "--attestation-nonce", "--attestation-session",
+    "--pid",
+    "--log",
+    "--quiet",
+    "--interval-ms",
+    "--kernel",
+    "--require-kernel",
+    "--attestation-challenge",
+    "--attestation-nonce",
+    "--attestation-session",
     "--require-attestation",
 }
 COLLECTOR_VALUE_FLAGS = {
-    "--pid", "--log", "--interval-ms",
-    "--attestation-challenge", "--attestation-nonce", "--attestation-session",
+    "--pid",
+    "--log",
+    "--interval-ms",
+    "--attestation-challenge",
+    "--attestation-nonce",
+    "--attestation-session",
 }
 SHIPPER_FLAGS_USED = {"--log", "--spool", "--endpoint", "--collector-id", "--ca-file"}
 
@@ -113,7 +126,9 @@ class CollectorFlagTests(unittest.TestCase):
         parsed, _, values = collector_flags()
         self.assertTrue(COLLECTOR_FLAGS_USED <= parsed, COLLECTOR_FLAGS_USED - parsed)
         self.assertEqual(COLLECTOR_FLAGS_USED & values, COLLECTOR_VALUE_FLAGS)
-        self.assertTrue(SHIPPER_FLAGS_USED <= SHIPPER_FLAGS, SHIPPER_FLAGS_USED - SHIPPER_FLAGS)
+        self.assertTrue(
+            SHIPPER_FLAGS_USED <= SHIPPER_FLAGS, SHIPPER_FLAGS_USED - SHIPPER_FLAGS
+        )
 
     def test_ticket_lengths_match_the_collector(self) -> None:
         # The examples validate 32/64/32 hex before starting the collector.
@@ -131,9 +146,15 @@ class CollectorFlagTests(unittest.TestCase):
                 text = "\n".join(_read(path) for path in files)
                 literals = set(re.findall(r'"(--[a-z0-9-]+)"', text))
                 unknown = literals - parsed - SHIPPER_FLAGS
-                self.assertFalse(unknown, f"{engine} uses flags no tool parses: {unknown}")
-                self.assertTrue(COLLECTOR_FLAGS_USED <= literals, COLLECTOR_FLAGS_USED - literals)
-                self.assertTrue(SHIPPER_FLAGS_USED <= literals, SHIPPER_FLAGS_USED - literals)
+                self.assertFalse(
+                    unknown, f"{engine} uses flags no tool parses: {unknown}"
+                )
+                self.assertTrue(
+                    COLLECTOR_FLAGS_USED <= literals, COLLECTOR_FLAGS_USED - literals
+                )
+                self.assertTrue(
+                    SHIPPER_FLAGS_USED <= literals, SHIPPER_FLAGS_USED - literals
+                )
                 # The three attestation values always travel together
                 # (main.c rejects a partial set) and are always required.
                 self.assertIn("--require-attestation", literals)
@@ -167,19 +188,36 @@ class CollectorFlagTests(unittest.TestCase):
                     seen.add(tool)
                     with self.subTest(tool=tool, line=line.strip()[:80]):
                         unknown = set(FLAG_RE.findall(line)) - flags
-                        self.assertFalse(unknown, f"{tool} does not accept {sorted(unknown)}")
+                        self.assertFalse(
+                            unknown, f"{tool} does not accept {sorted(unknown)}"
+                        )
         self.assertEqual(seen, set(tools))
         text = _read(QUICKSTART)
         # The flags the walkthrough depends on are really there.
-        for flag in ("--trusted-collector", "--allow-insecure-http", "--collector-id",
-                     "--session-id", "--print-attestation-digest", "--endpoint"):
+        for flag in (
+            "--trusted-collector",
+            "--allow-insecure-http",
+            "--collector-id",
+            "--session-id",
+            "--print-attestation-digest",
+            "--endpoint",
+        ):
             self.assertIn(flag, text)
 
     def test_quickstart_names_real_release_assets(self) -> None:
         workflow = _read(ROOT / ".github" / "workflows" / "release.yml")
-        built = set(re.findall(r"^\s+(Ac[A-Za-z-]+|anticheat-[A-Za-z0-9-]+) \\$", workflow, re.M))
+        built = set(
+            re.findall(
+                r"^\s+(Ac[A-Za-z-]+|anticheat-[A-Za-z0-9-]+) \\$", workflow, re.M
+            )
+        )
         assets = {f"{name}.zip" for name in built} | set(packaging.ASSETS)
-        mentioned = set(re.findall(r"\b((?:anticheat|AcTelemetry)-[a-z0-9-]+\.(?:zip|tgz))\b", _read(QUICKSTART)))
+        mentioned = set(
+            re.findall(
+                r"\b((?:anticheat|AcTelemetry)-[a-z0-9-]+\.(?:zip|tgz))\b",
+                _read(QUICKSTART),
+            )
+        )
         self.assertTrue(mentioned)
         self.assertTrue(mentioned <= assets, mentioned - assets)
         self.assertIn("tools/package_engine_integrations.py", workflow)
@@ -192,8 +230,12 @@ class CollectorFlagTests(unittest.TestCase):
             if "://" in target:
                 continue
             with self.subTest(link=target):
-                self.assertTrue((QUICKSTART.parent / target).resolve().is_file(), target)
-        match = re.search(r"https://github\.com/amandykovxd/anticheat\.git\?path=(/[^#\s`]+)#v", text)
+                self.assertTrue(
+                    (QUICKSTART.parent / target).resolve().is_file(), target
+                )
+        match = re.search(
+            r"https://github\.com/amandykovxd/anticheat\.git\?path=(/[^#\s`]+)#v", text
+        )
         self.assertIsNotNone(match)
         assert match is not None
         self.assertTrue((ROOT / match.group(1).lstrip("/") / "package.json").is_file())
@@ -216,12 +258,18 @@ class LiveReceiver:
         self.environment = environment
         self.process = subprocess.Popen(
             [
-                sys.executable, str(ROOT / "tools" / "reference_receiver.py"),
-                "--database", str(Path(self._directory.name) / "receiver.sqlite3"),
-                "--listen", "127.0.0.1",
-                "--port", "0",
-                "--token-env", "AC_IT_ENDPOINT_TOKEN",
-                "--operator-token-env", "AC_IT_OPERATOR_TOKEN",
+                sys.executable,
+                str(ROOT / "tools" / "reference_receiver.py"),
+                "--database",
+                str(Path(self._directory.name) / "receiver.sqlite3"),
+                "--listen",
+                "127.0.0.1",
+                "--port",
+                "0",
+                "--token-env",
+                "AC_IT_ENDPOINT_TOKEN",
+                "--operator-token-env",
+                "AC_IT_OPERATOR_TOKEN",
                 "--trusted-collector",
                 f"{self.COLLECTOR_ID}:{'a' * 64}:{'b' * 64}",
                 "--allow-insecure-http",
@@ -243,7 +291,11 @@ class LiveReceiver:
     def request(
         self, method: str, path: str, token: str, body: Optional[dict] = None
     ) -> Tuple[int, Dict]:
-        data = None if body is None and method == "GET" else json.dumps(body or {}).encode()
+        data = (
+            None
+            if body is None and method == "GET"
+            else json.dumps(body or {}).encode()
+        )
         request = urllib.request.Request(self.url + path, data=data, method=method)
         request.add_header("Authorization", f"Bearer {token}")
         if data is not None:
@@ -306,12 +358,18 @@ class BackendAgainstReceiverTests(unittest.TestCase):
     def test_cli_issues_a_ticket_the_engines_accept(self) -> None:
         result = subprocess.run(
             [
-                sys.executable, str(INTEGRATIONS / "backend" / "game_backend.py"),
-                "--receiver", self.receiver.url,
-                "--token-env", "AC_IT_ENDPOINT_TOKEN",
-                "--operator-token-env", "AC_IT_OPERATOR_TOKEN",
+                sys.executable,
+                str(INTEGRATIONS / "backend" / "game_backend.py"),
+                "--receiver",
+                self.receiver.url,
+                "--token-env",
+                "AC_IT_ENDPOINT_TOKEN",
+                "--operator-token-env",
+                "AC_IT_OPERATOR_TOKEN",
                 "--allow-insecure-http",
-                "issue", "--collector-id", LiveReceiver.COLLECTOR_ID,
+                "issue",
+                "--collector-id",
+                LiveReceiver.COLLECTOR_ID,
             ],
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -405,7 +463,9 @@ class BackendAgainstReceiverTests(unittest.TestCase):
             thread.join()
 
     def test_backend_route_table_matches_receiver_credentials(self) -> None:
-        session_id = self.backend().issue_launch_ticket(LiveReceiver.COLLECTOR_ID)["session_id"]
+        session_id = self.backend().issue_launch_ticket(LiveReceiver.COLLECTOR_ID)[
+            "session_id"
+        ]
         status, _ = self.register_like_the_shipper(session_id)
         self.assertEqual(status, 201)
         tokens = {
@@ -414,12 +474,20 @@ class BackendAgainstReceiverTests(unittest.TestCase):
         }
         for name, (method, template, credential) in game_backend.ROUTES.items():
             path = template.format(session_id=session_id)
-            body = {"collector_id": LiveReceiver.COLLECTOR_ID} if method == "POST" else None
+            body = (
+                {"collector_id": LiveReceiver.COLLECTOR_ID}
+                if method == "POST"
+                else None
+            )
             with self.subTest(route=name):
-                status, response = self.receiver.request(method, path, tokens[credential], body)
+                status, response = self.receiver.request(
+                    method, path, tokens[credential], body
+                )
                 self.assertLess(status, 300, response)
                 other = "operator" if credential == "endpoint" else "endpoint"
-                status, response = self.receiver.request(method, path, tokens[other], body)
+                status, response = self.receiver.request(
+                    method, path, tokens[other], body
+                )
                 self.assertIn(status, (401, 403), response)
 
         # The table in integrations/backend/README.md states the same thing.
@@ -438,11 +506,16 @@ class BackendAgainstReceiverTests(unittest.TestCase):
         quickstart = set(ROUTE_RE.findall(_read(QUICKSTART)))
         self.assertIn(("GET", "/v1/sessions/{session_id}"), quickstart)
         # Every route the quickstart shows is one the example backend calls.
-        self.assertTrue(set(quickstart) <= {route[:2] for route in game_backend.ROUTES.values()})
+        self.assertTrue(
+            set(quickstart) <= {route[:2] for route in game_backend.ROUTES.values()}
+        )
         for method, route in sorted(mentioned):
             path = re.sub(r"\{[a-z_]+\}", "0" * 32, route)
             with self.subTest(route=f"{method} {route}"):
-                for token in (self.receiver.endpoint_token, self.receiver.operator_token):
+                for token in (
+                    self.receiver.endpoint_token,
+                    self.receiver.operator_token,
+                ):
                     body = None if method == "GET" else {}
                     status, response = self.receiver.request(method, path, token, body)
                     code = response.get("error", {}).get("code")
@@ -462,7 +535,9 @@ class EnginePackageTests(unittest.TestCase):
         self.exe = b"MZ stand-in collector " + secrets.token_bytes(16)
         (self.collector_dir / "bin" / "anticheat.exe").write_bytes(self.exe)
         for name in ("telemetry_shipper.py", "transport_common.py"):
-            (self.collector_dir / "tools" / name).write_bytes((ROOT / "tools" / name).read_bytes())
+            (self.collector_dir / "tools" / name).write_bytes(
+                (ROOT / "tools" / name).read_bytes()
+            )
         self.write_identity(hashlib.sha256(self.exe).hexdigest())
         self.output = base / "dist"
 
@@ -493,19 +568,29 @@ class EnginePackageTests(unittest.TestCase):
             with self.subTest(asset=asset):
                 entries = archives[asset]
                 self.assertEqual(entries[f"{bundle}/anticheat.exe"], self.exe)
-                for name in ("attestation-digest.txt", "tools/telemetry_shipper.py",
-                             "tools/transport_common.py"):
+                for name in (
+                    "attestation-digest.txt",
+                    "tools/telemetry_shipper.py",
+                    "tools/transport_common.py",
+                ):
                     self.assertIn(f"{bundle}/{name}", entries)
         unreal = archives["anticheat-unreal-plugin.zip"]
         self.assertEqual(
-            json.loads(unreal["AnticheatTelemetry/AnticheatTelemetry.uplugin"])["VersionName"], "1.2.3"
+            json.loads(unreal["AnticheatTelemetry/AnticheatTelemetry.uplugin"])[
+                "VersionName"
+            ],
+            "1.2.3",
         )
         godot = archives["anticheat-godot-addon.zip"]
-        self.assertIn(b'version="1.2.3"', godot["addons/anticheat_telemetry/plugin.cfg"])
+        self.assertIn(
+            b'version="1.2.3"', godot["addons/anticheat_telemetry/plugin.cfg"]
+        )
         self.assertIn("addons/anticheat_telemetry/export_plugin.gd", godot)
         self.assertIn("addons/anticheat_telemetry/bin/.gdignore", godot)
         tarball = archives["anticheat-unity-package.tgz"]
-        self.assertEqual(json.loads(tarball["package/package.json"])["version"], "1.2.3")
+        self.assertEqual(
+            json.loads(tarball["package/package.json"])["version"], "1.2.3"
+        )
         self.assertTrue(all(name.startswith("package/") for name in tarball))
 
     def test_archives_are_reproducible(self) -> None:
@@ -515,7 +600,8 @@ class EnginePackageTests(unittest.TestCase):
         for asset in packaging.ASSETS:
             with self.subTest(asset=asset):
                 self.assertEqual(
-                    (self.output / asset).read_bytes(), (second_output / asset).read_bytes()
+                    (self.output / asset).read_bytes(),
+                    (second_output / asset).read_bytes(),
                 )
         self.assertTrue(first)
 
@@ -536,10 +622,14 @@ class EnginePackageTests(unittest.TestCase):
     def test_cli_smoke(self) -> None:
         result = subprocess.run(
             [
-                sys.executable, str(ROOT / "tools" / "package_engine_integrations.py"),
-                "--collector-dir", str(self.collector_dir),
-                "--version", "0.0.0-ci",
-                "--output", str(self.output),
+                sys.executable,
+                str(ROOT / "tools" / "package_engine_integrations.py"),
+                "--collector-dir",
+                str(self.collector_dir),
+                "--version",
+                "0.0.0-ci",
+                "--output",
+                str(self.output),
             ],
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -555,25 +645,45 @@ class EngineCodeMatchesPackageTests(unittest.TestCase):
 
     def test_unreal(self) -> None:
         plugin = INTEGRATIONS / "unreal" / "AnticheatTelemetry"
-        build_cs = _read(plugin / "Source" / "AnticheatTelemetry" / "AnticheatTelemetry.Build.cs")
-        source = _read(plugin / "Source" / "AnticheatTelemetry" / "Private" / "AnticheatTelemetrySubsystem.cpp")
-        header = _read(plugin / "Source" / "AnticheatTelemetry" / "Public" / "AnticheatTelemetrySubsystem.h")
+        build_cs = _read(
+            plugin / "Source" / "AnticheatTelemetry" / "AnticheatTelemetry.Build.cs"
+        )
+        source = _read(
+            plugin
+            / "Source"
+            / "AnticheatTelemetry"
+            / "Private"
+            / "AnticheatTelemetrySubsystem.cpp"
+        )
+        header = _read(
+            plugin
+            / "Source"
+            / "AnticheatTelemetry"
+            / "Public"
+            / "AnticheatTelemetrySubsystem.h"
+        )
         literal = f'"{packaging.UNREAL_BUNDLE}"'
         self.assertIn(literal, build_cs)
         self.assertIn(f"TEXT({literal})", source)
         self.assertIn('FindPlugin(TEXT("AnticheatTelemetry"))', source)
         self.assertIn("GetBaseDir()", source)
         self.assertIn('"Projects"', build_cs)
-        self.assertIn("RuntimeDependencies.Add(\"$(PluginDir)/\"", build_cs)
+        self.assertIn('RuntimeDependencies.Add("$(PluginDir)/"', build_cs)
         self.assertIn("StagedFileType.NonUFS", build_cs)
-        for staged in ("anticheat.exe", "tools/telemetry_shipper.py", "tools/transport_common.py"):
+        for staged in (
+            "anticheat.exe",
+            "tools/telemetry_shipper.py",
+            "tools/transport_common.py",
+        ):
             self.assertIn(f'"{staged}"', build_cs)
         self.assertIn('TEXT("tools/telemetry_shipper.py")', source)
         # Empty CollectorPath and ShipperScript mean "bundled".
         self.assertRegex(header, r"FString CollectorPath;")
         self.assertRegex(header, r"FString ShipperScript;")
         self.assertEqual(
-            json.loads(_read(plugin / "AnticheatTelemetry.uplugin"))["Modules"][0]["Name"],
+            json.loads(_read(plugin / "AnticheatTelemetry.uplugin"))["Modules"][0][
+                "Name"
+            ],
             "AnticheatTelemetry",
         )
 
@@ -594,7 +704,9 @@ class EngineCodeMatchesPackageTests(unittest.TestCase):
 
     def test_unity(self) -> None:
         editor = _read(INTEGRATIONS / "unity" / "Editor" / "CopyCollectorIntoPlayer.cs")
-        client = _read(INTEGRATIONS / "unity" / "Runtime" / "AnticheatTelemetryClient.cs")
+        client = _read(
+            INTEGRATIONS / "unity" / "Runtime" / "AnticheatTelemetryClient.cs"
+        )
         manifest = json.loads(_read(INTEGRATIONS / "unity" / "package.json"))
         self.assertIn(f'BundledFolder = "{packaging.UNITY_BUNDLE}"', editor)
         self.assertIn(f'PackageName = "{manifest["name"]}"', editor)
@@ -639,12 +751,18 @@ class UnityPackageManifestTests(unittest.TestCase):
                     self.assertIn("folderAsset: yes", _read(path))
                 continue
             with self.subTest(asset=str(relative)):
-                self.assertTrue(Path(f"{path}.meta").is_file(), f"{relative} has no .meta")
+                self.assertTrue(
+                    Path(f"{path}.meta").is_file(), f"{relative} has no .meta"
+                )
 
     def test_editor_assembly_is_editor_only(self) -> None:
-        assembly = json.loads(_read(self.UNITY / "Editor" / "AnticheatTelemetry.Editor.asmdef"))
+        assembly = json.loads(
+            _read(self.UNITY / "Editor" / "AnticheatTelemetry.Editor.asmdef")
+        )
         self.assertEqual(assembly["includePlatforms"], ["Editor"])
-        runtime = json.loads(_read(self.UNITY / "Runtime" / "AnticheatTelemetry.Runtime.asmdef"))
+        runtime = json.loads(
+            _read(self.UNITY / "Runtime" / "AnticheatTelemetry.Runtime.asmdef")
+        )
         self.assertNotEqual(assembly["name"], runtime["name"])
 
     def test_git_url_is_documented(self) -> None:

@@ -129,13 +129,13 @@ static bool ac_logger_reopen(AcLogger *logger, const wchar_t *mode)
 }
 
 /*
- * Shifts <path>.N-1 to <path>.N, moves the active file to <path>.1 and opens a
- * new active file. Returns false when the active file could not be moved
- * aside, for example because a reader opened it without FILE_SHARE_DELETE;
- * *error then holds the Win32 error. The active file is then reopened for
- * appending, never truncated, so no retained record is lost, and the next
- * attempt waits for another max_bytes.
- */
+* Shifts <path>.N-1 to <path>.N, moves the active file to <path>.1 and opens a
+* new active file. Returns false when the active file could not be moved
+* aside, for example because a reader opened it without FILE_SHARE_DELETE;
+* *error then holds the Win32 error. The active file is then reopened for
+* appending, never truncated, so no retained record is lost, and the next
+* attempt waits for another max_bytes.
+*/
 static bool ac_logger_rotate_locked(AcLogger *logger, DWORD *error)
 {
     const size_t path_length = wcslen(logger->path);
@@ -475,7 +475,7 @@ void ac_log_win32_error_severity(
         NULL);
 
     while (length > 0 &&
-           (wide_message[length - 1] == L'\r' ||
+        (wide_message[length - 1] == L'\r' ||
             wide_message[length - 1] == L'\n' ||
             wide_message[length - 1] == L' ')) {
         wide_message[--length] = L'\0';

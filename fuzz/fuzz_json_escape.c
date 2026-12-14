@@ -1,20 +1,20 @@
 /*
- * Fuzzes ac_json_escape, which writes process names, paths and PE strings
- * taken from hostile sources into every telemetry record.
- *
- * Input: byte 0 picks a truncated output capacity; the remaining bytes, up to
- * the first NUL, are the text to escape.
- *
- * Invariants:
- *  - with room for the worst case (6 bytes per input byte) escaping succeeds;
- *  - the output is a valid JSON string body: no raw control character, quote
- *    or backslash, only known escapes, and well-formed UTF-8;
- *  - decoding the output gives back the input with every ill-formed byte
- *    replaced by U+FFFD, compared against an independent UTF-8 reference;
- *  - a smaller buffer yields a NUL-terminated prefix of the full output that
- *    ends between two escapes, and reports completion exactly when the whole
- *    output fits.
- */
+* Fuzzes ac_json_escape, which writes process names, paths and PE strings
+* taken from hostile sources into every telemetry record.
+*
+* Input: byte 0 picks a truncated output capacity; the remaining bytes, up to
+* the first NUL, are the text to escape.
+*
+* Invariants:
+*  - with room for the worst case (6 bytes per input byte) escaping succeeds;
+*  - the output is a valid JSON string body: no raw control character, quote
+*    or backslash, only known escapes, and well-formed UTF-8;
+*  - decoding the output gives back the input with every ill-formed byte
+*    replaced by U+FFFD, compared against an independent UTF-8 reference;
+*  - a smaller buffer yields a NUL-terminated prefix of the full output that
+*    ends between two escapes, and reports completion exactly when the whole
+*    output fits.
+*/
 
 #include "fuzz_common.h"
 #include "text.h"
@@ -33,10 +33,10 @@ static int ac_fuzz_hex_digit(uint8_t value)
 }
 
 /*
- * Decodes a JSON string body produced by the escaper into raw bytes. Returns
- * false if it is not a well-formed body. \u escapes may only encode control
- * characters, DEL or U+FFFD, the only ones the escaper emits.
- */
+* Decodes a JSON string body produced by the escaper into raw bytes. Returns
+* false if it is not a well-formed body. \u escapes may only encode control
+* characters, DEL or U+FFFD, the only ones the escaper emits.
+*/
 static bool ac_fuzz_decode_json(
     const uint8_t *text,
     size_t length,

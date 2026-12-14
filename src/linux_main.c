@@ -199,7 +199,7 @@ static bool ac_linux_parse_options(
             options->log_path = argv[++index];
         } else if ((strcmp(argument, "--max-log-bytes") == 0 ||
                     strcmp(argument, "--log-max-bytes") == 0) &&
-                   index + 1 < argc) {
+                index + 1 < argc) {
             if (!ac_linux_parse_u64(
                     argv[++index],
                     AC_JSONL_MAX_MAX_BYTES,
@@ -207,7 +207,7 @@ static bool ac_linux_parse_options(
                 return false;
             }
         } else if (strcmp(argument, "--log-generations") == 0 &&
-                   index + 1 < argc) {
+                index + 1 < argc) {
             uint64_t generations = 0;
             if (!ac_linux_parse_u64(
                     argv[++index], AC_JSONL_MAX_GENERATIONS, &generations)) {
@@ -219,7 +219,7 @@ static bool ac_linux_parse_options(
         } else if (strcmp(argument, "--require-kernel-audit") == 0) {
             options->require_kernel_audit = true;
         } else if (strcmp(argument, "--interval-ms") == 0 &&
-                   index + 1 < argc) {
+                index + 1 < argc) {
             char *end = NULL;
             const unsigned long value = strtoul(argv[++index], &end, 10);
             if (end == argv[index] || *end != '\0' ||
@@ -233,7 +233,7 @@ static bool ac_linux_parse_options(
     }
 
     return options->pid > 0 ||
-           (options->process_name != NULL && options->process_name[0] != '\0');
+        (options->process_name != NULL && options->process_name[0] != '\0');
 }
 
 static void ac_linux_seed_chain(
@@ -425,7 +425,7 @@ static void ac_linux_scan_maps(
         }
         offset = (size_t)consumed;
         while (offset < sizeof(line) - 1u &&
-               (line[offset] == ' ' || line[offset] == '\t')) {
+            (line[offset] == ' ' || line[offset] == '\t')) {
             ++offset;
         }
         mapping = line + offset;
@@ -491,7 +491,7 @@ static void ac_linux_scan_foreign_fds(
         "/proc/%ld/mem",
         (long)target_pid);
     while ((process_entry = readdir(processes)) != NULL &&
-           *fds_visited < AC_LINUX_MAX_FDS) {
+        *fds_visited < AC_LINUX_MAX_FDS) {
         pid_t owner_pid;
         char directory_path[64];
         DIR *fds;
@@ -511,7 +511,7 @@ static void ac_linux_scan_foreign_fds(
             continue;
         }
         while ((fd_entry = readdir(fds)) != NULL &&
-               *fds_visited < AC_LINUX_MAX_FDS) {
+            *fds_visited < AC_LINUX_MAX_FDS) {
             char fd_path[PATH_MAX];
             char destination[PATH_MAX];
             ssize_t length;
@@ -537,11 +537,11 @@ static void ac_linux_scan_foreign_fds(
                 char details[512];
                 const bool target_memory = strcmp(destination, target_mem) == 0;
                 /*
-                 * The comparisons above pin destination to one of three known
-                 * paths, none longer than target_mem and none carrying a
-                 * character JSON has to escape, so the explicit precision only
-                 * states the bound the compiler cannot infer from readlink.
-                 */
+                * The comparisons above pin destination to one of three known
+                * paths, none longer than target_mem and none carrying a
+                * character JSON has to escape, so the explicit precision only
+                * states the bound the compiler cannot infer from readlink.
+                */
                 (void)snprintf(
                     details,
                     sizeof(details),
@@ -689,8 +689,8 @@ static bool ac_linux_audit_process_line(
         return false;
     }
     success = ac_linux_audit_value(
-                  line, "success", success_text, sizeof(success_text)) &&
-              strcmp(success_text, "yes") == 0;
+                line, "success", success_text, sizeof(success_text)) &&
+            strcmp(success_text, "yes") == 0;
     if (!ac_linux_audit_value(line, "exe", executable, sizeof(executable))) {
         (void)snprintf(executable, sizeof(executable), "%s", "<unavailable>");
     }
@@ -739,11 +739,11 @@ static void ac_linux_audit_close(AcLinuxAuditSensor *sensor)
 }
 
 /*
- * Opens the configured path. The first open after startup seeks to the end so
- * retained history is not replayed. A later open resumes at the saved offset
- * when (st_dev, st_ino) still names the file read before; any other file is a
- * new generation and is read from its first byte.
- */
+* Opens the configured path. The first open after startup seeks to the end so
+* retained history is not replayed. A later open resumes at the saved offset
+* when (st_dev, st_ino) still names the file read before; any other file is a
+* new generation and is read from its first byte.
+*/
 static bool ac_linux_audit_open(AcLinuxAuditSensor *sensor)
 {
     struct stat status;
@@ -794,10 +794,10 @@ static bool ac_linux_audit_open(AcLinuxAuditSensor *sensor)
 }
 
 /*
- * Reads the open file to its current end. Only newline-terminated records are
- * parsed; a trailing fragment stays in sensor->pending until the rest of the
- * record arrives. A record longer than the buffer is skipped as a whole.
- */
+* Reads the open file to its current end. Only newline-terminated records are
+* parsed; a trailing fragment stays in sensor->pending until the rest of the
+* record arrives. A record longer than the buffer is skipped as a whole.
+*/
 static void ac_linux_audit_drain(
     AcLinuxAuditSensor *sensor,
     FILE *file,
@@ -914,9 +914,9 @@ static bool ac_linux_scan_audit(
 
     if (stat(sensor->path, &status) != 0) {
         /*
-         * Rotation renames the log before the writer creates the next one.
-         * Keep the old descriptor for one more scan before declaring a loss.
-         */
+        * Rotation renames the log before the writer creates the next one.
+        * Keep the old descriptor for one more scan before declaring a loss.
+        */
         ++sensor->missing_polls;
         if (sensor->missing_polls < 2u) {
             return true;
