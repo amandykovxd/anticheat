@@ -718,7 +718,8 @@ static void test_pe_relocation_block_loop_is_bounded(void)
 
 /* ------------------------------------------------------------------------
  * Runtime metadata, range reconstruction and hot-patch contract, tested
- * against the generated compatibility fixtures in tests/fixtures/pe/.
+ * against the compatibility fixtures that tests/fixtures/pe/
+ * generate_pe_fixtures.py writes into the build tree.
  * ------------------------------------------------------------------------ */
 
 /* The generated fixtures are a few KiB; anything larger is not one of them. */
@@ -737,7 +738,7 @@ static bool ac_test_load_fixture(const char *name, AcTestFixture *fixture)
 
     fixture->data = NULL;
     fixture->size = 0;
-    (void)snprintf(path, sizeof(path), "%s/tests/fixtures/pe/%s", AC_TEST_SOURCE_DIR, name);
+    (void)snprintf(path, sizeof(path), "%s/%s", AC_TEST_PE_FIXTURE_DIR, name);
     file = fopen(path, "rb");
     if (file == NULL) {
         fprintf(stderr, "cannot open fixture %s\n", path);

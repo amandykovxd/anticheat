@@ -9,6 +9,16 @@ that made the change.
 
 ### Changed
 
+- **No binary files in the repository.** The PE images the portable tests
+  and the `fuzz_pe` seed corpus use are no longer checked in:
+  `tests/fixtures/pe/generate_pe_fixtures.py --out-dir` writes them into the
+  build tree (CMake target `ac_pe_fixtures`, and
+  `.clusterfuzzlite/build.sh` for ClusterFuzzLite). The generator now also
+  reproduces the older `pe64_imports_relocs_exports.bin` seed, so test and
+  fuzz coverage is unchanged. `portable.pe_fixtures_reproducible` checks
+  the committed `pe_fixtures.h` against the generator. This clears the
+  OpenSSF Scorecard Binary-Artifacts finding
+  ([#93](https://github.com/amandykovxd/anticheat/pull/93)).
 - A `rerun-unassigned` workflow re-runs, at most twice, a CI run whose only
   unsuccessful jobs were cancelled before getting a runner, so intermittent
   hosted macOS capacity no longer leaves `main` red. Jobs that failed while
