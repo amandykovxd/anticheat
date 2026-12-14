@@ -24,6 +24,37 @@ that made the change.
 
 ### Added
 
+- **Module integrity covers control-flow tables, guard pointers and hot
+  patches** (closes [#13](https://github.com/amandykovxd/anticheat/issues/13)).
+  The collector now also compares, after relocation, the exception
+  directory, SafeSEH handlers, CFG function, IAT-entry and long-jump tables,
+  EH continuation table and TLS callback array of every module with the
+  file, and reports a difference as `module_control_table_modified`
+  (`high`) with the table, entry index and exact RVA. The security cookie,
+  TLS index and CFG/XFG guard function pointers that the loader writes are
+  excluded from byte comparison; the function pointers must instead hold
+  their on-disk value or point into a loaded module, or
+  `guard_function_pointer_hook` (`high`) is reported. A change matching the
+  documented hot-patch contract (`E9 rel32` in 5 bytes of padding, `EB F9`
+  at the entry) that jumps into a loaded module is reported as
+  `module_hotpatch_observed` (`low`) instead of `module_section_modified`;
+  elsewhere it stays a section finding with
+  `pattern:"hotpatch_outside_loaded_modules"`. Malformed load configuration,
+  TLS or exception directories, and table entries that do not point into
+  code, are reported once per module as `module_control_table_anomaly`
+  (`medium`). `module_identity_observed` gains `load_config`,
+  `tls_directory`, `exception_directory`, `control_tables`, `guard_flags`,
+  `dynamic_value_relocations` and `hotpatch_table`, and `scan_completed`
+  gains `integrity_hotpatches`, `integrity_guard_slots_checked` and
+  `integrity_guard_hooks`. All reads stay within the existing integrity byte
+  and baseline budgets.
+- `tests/fixtures/pe/generate_pe_fixtures.py` generates PE compatibility
+  fixtures for MSVC x64 (`/guard:cf`, EH continuation, TLS), MSVC x86
+  (`/SAFESEH`, `/hotpatch`), MinGW-w64 TLS callbacks and a hostile image; the
+  new `portable.pe_fixtures_reproducible` test checks the committed bytes
+  against the generator. Nine new portable tests, including a loader
+  simulation, and three new Windows tests cover the parser, the hot-patch
+  contract and the collector, and `fuzz_pe` now fuzzes the new parsing code.
 - `tools/docker/compose.yml` runs the reference receiver in a container for
   local evaluation next to a game backend: a digest-pinned, non-root image,
   tokens from `.env`, port bound to loopback, a health check, and a
