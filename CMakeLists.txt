@@ -451,6 +451,18 @@ if(BUILD_TESTING)
     add_executable(anticheat_tests tests/test_core.c)
     target_link_libraries(anticheat_tests PRIVATE anticheat_core)
     ac_enable_warnings(anticheat_tests)
+    if(MSVC)
+        # The integrity tests patch this executable's own hot-patch padding,
+        # CFG function table and guard check pointer, so it must have them:
+        # /FUNCTIONPADMIN reserves padding before every function (x86 also
+        # needs /hotpatch for the 2-byte entry instruction) and /guard:cf
+        # emits the CFG tables and guard slots.
+        target_compile_options(anticheat_tests PRIVATE /guard:cf)
+        target_link_options(anticheat_tests PRIVATE /FUNCTIONPADMIN /GUARD:CF)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+            target_compile_options(anticheat_tests PRIVATE /hotpatch)
+        endif()
+    endif()
 
     set(AC_CORE_TEST_CASES
         path_boundaries
@@ -469,6 +481,9 @@ if(BUILD_TESTING)
         integrity_patched_text
         integrity_module_identity
         integrity_budget_gap
+        integrity_hotpatch_classified
+        integrity_control_table_modified
+        integrity_guard_slot_hook
         driver_protocol_session
         kernel_sequence_gap
         kernel_drop_counter
