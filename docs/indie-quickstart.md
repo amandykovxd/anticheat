@@ -70,8 +70,8 @@ cosign verify-blob --bundle "$asset.sigstore.json" --certificate-identity "https
 
 `Verified OK` means the file is the one the release workflow built from that
 tag. Do not continue if it fails. The release's `SHA256SUMS` lists the same
-archives and is signed the same way; SECURITY.md describes
-[checking SLSA provenance](../SECURITY.md#verifying-releases) too.
+archives and is signed the same way; [Verifying releases](verifying-releases.md)
+describes checking SLSA provenance too.
 
 Each package contains the same four files from the x64 build of that tag, in
 the folder the engine code looks in (called `<bundle>` below):
@@ -391,7 +391,7 @@ binary (re-check step 3), `2` a malformed ticket.
       pipeline and pin the release you bundle.
 - [ ] **Tell your players.** The collector records executable paths, module
       lists and process IDs; see the data inventory in
-      [SECURITY.md](../SECURITY.md#data-inventory) and cover it in your
+      [the security model](security-model.md#data-inventory) and cover it in your
       privacy policy.
 
 ## Not verified

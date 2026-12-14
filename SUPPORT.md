@@ -54,7 +54,7 @@ stack frame. Do not attach a memory dump to a public issue.
 ## Compatibility policy
 
 The current code is a development implementation. Compatibility is defined by
-the matrices in `README.md`, the shared protocol version in
+the matrices in `docs/building.md`, the shared protocol version in
 `include/ac_driver_protocol.h`, and the event schema in
 `docs/event-schema.md`.
 

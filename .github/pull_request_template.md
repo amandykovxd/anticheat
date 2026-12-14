@@ -16,7 +16,7 @@ Describe the problem, implementation, and observable behavior.
 
 - [ ] No public interface or protocol change
 - [ ] Interface or protocol changes are documented and versioned
-- [ ] The telemetry-only boundary in `SECURITY.md` is preserved
+- [ ] The telemetry-only boundary in `docs/security-model.md` is preserved
 - [ ] Kernel callback IRQL, lifetime, and unload behavior were reviewed
 - [ ] New input lengths, counts, offsets, and integer conversions are bounded
 - [ ] No credentials, signing keys, dumps, or sensitive logs are included

@@ -1,4 +1,4 @@
-# Fuzz targets, built only with -DAC_BUILD_FUZZERS=ON (see CONTRIBUTING.md,
+# Fuzz targets, built only with -DAC_BUILD_FUZZERS=ON (see docs/testing.md,
 # "Fuzzing"). ClusterFuzzLite builds the same harnesses with
 # .clusterfuzzlite/build.sh.
 #
