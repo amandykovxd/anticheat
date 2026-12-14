@@ -59,6 +59,43 @@ The available labels include `portable`, `core`, `cli`, `windows`, `macos`,
 `integrations`. The end-to-end demo has the label `demo`, so `ctest -L demo`
 runs it.
 
+## End-to-end demo
+
+```sh
+python3 tools/demo.py --collector build/anticheat
+```
+
+[`tools/demo.py`](https://github.com/amandykovxd/anticheat/blob/main/tools/demo.py)
+generates random endpoint and operator tokens, starts
+`tools/reference_receiver.py` on `127.0.0.1` over plaintext HTTP
+(`--allow-insecure-http`, for this local demonstration only; deployments use
+TLS), starts the harmless suspicious fixture (an anonymous executable mapping
+that is never executed), scans it with the collector for three seconds,
+delivers the log with `tools/telemetry_shipper.py --once`, checks the chain
+with `tools/verify_log.py`, and confirms that the receiver's chain anchor
+matches the local log head. All child processes and temporary files are
+removed on exit; `--keep` retains the log, spool, and receiver database. On
+Linux the finding is `linux_suspicious_executable_mapping`. The demo is also a
+CTest case with the label `demo`. Output from a macOS run:
+
+```text
+==> starting reference receiver with fresh endpoint and operator tokens
+==> starting harmless suspicious fixture (anonymous executable mapping, never executed)
+==> scanning fixture pid 9781 for 3 s
+==> shipping the log to the receiver
+==> verifying the hash chain offline
+
+Summary
+  events logged      10 (medium=3, info=7)
+  suspicious finding medium executable_region_anomaly pid=9781 address=0x00000001031cc000 anonymous=True (3 scan(s))
+  shipped            10 records in 1 batch(es), pending=0
+  receiver session   5da966d84b1ac0fd66003514bb11b743 state=active last_event_seq=10 heartbeat_seq=1
+  anchor             chain_head 8610d643d79178a0... matches local log
+  operator route     endpoint token refused (403); operator token sees 0 correlation decision(s)
+  integrity: OK
+  completed in 3.4 s
+```
+
 ## Sanitizers
 
 The portable core and the Linux collector are built and tested in CI with

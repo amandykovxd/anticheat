@@ -22,15 +22,13 @@ in [`docs/adversarial-analysis.md`](docs/adversarial-analysis.md).
 
 ![Terminal recording: tools/demo.py runs collector, shipper, receiver and verifier on macOS, then a one-field edit to the log fails verification](docs/assets/demo.gif)
 
-The recording is real output of [`tools/demo.py`](tools/demo.py) on macOS,
-followed by an edit to one logged finding that `tools/verify_log.py` rejects;
-[`docs/demo.tape`](docs/demo.tape) reproduces it with
-[VHS](https://github.com/charmbracelet/vhs).
+Real output of [`tools/demo.py`](tools/demo.py) on macOS, then a one-field edit
+that `tools/verify_log.py` rejects ([`docs/demo.tape`](docs/demo.tape) re-records it).
 
 ## Try it in 5 minutes
 
-No Windows machine is required. On macOS or Linux with a C11 compiler,
-CMake 3.24+, and Python 3, build the collector and run the end-to-end demo:
+No Windows needed: on macOS or Linux with a C11 compiler, CMake 3.24+ and
+Python 3, run receiver, harmless fixture, collector, shipper and verifier locally:
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -38,74 +36,113 @@ cmake --build build --parallel
 python3 tools/demo.py --collector build/anticheat
 ```
 
-[`tools/demo.py`](tools/demo.py) generates random endpoint and operator
-tokens, starts `tools/reference_receiver.py` on `127.0.0.1` over plaintext
-HTTP (`--allow-insecure-http`, for this local demonstration only; deployments
-use TLS), starts the harmless suspicious fixture (an anonymous executable
-mapping that is never executed), scans it with the collector for three
-seconds, delivers the log with `tools/telemetry_shipper.py --once`, checks the
-chain with `tools/verify_log.py`, and confirms that the receiver's chain anchor
-matches the local log head. All child processes and temporary files are
-removed on exit; `--keep` retains the log, spool, and receiver database.
-Output from a macOS run:
-
-```text
-==> starting reference receiver with fresh endpoint and operator tokens
-==> starting harmless suspicious fixture (anonymous executable mapping, never executed)
-==> scanning fixture pid 9781 for 3 s
-==> shipping the log to the receiver
-==> verifying the hash chain offline
-
-Summary
-  events logged      10 (medium=3, info=7)
-  suspicious finding medium executable_region_anomaly pid=9781 address=0x00000001031cc000 anonymous=True (3 scan(s))
-  shipped            10 records in 1 batch(es), pending=0
-  receiver session   5da966d84b1ac0fd66003514bb11b743 state=active last_event_seq=10 heartbeat_seq=1
-  anchor             chain_head 8610d643d79178a0... matches local log
-  operator route     endpoint token refused (403); operator token sees 0 correlation decision(s)
-  integrity: OK
-  completed in 3.4 s
-```
-
-On Linux the finding is `linux_suspicious_executable_mapping`.
-
-
 ## Integrate with your game
 
-**Start here:** [From zero to verified telemetry in your game in ~15
-minutes](docs/indie-quickstart.md) walks an Unreal, Unity or Godot project
-from the signed release package to a session your backend reports as
-`verified`, and ends with a production checklist. Releases from v0.6.0
-attach ready-to-drop-in packages with the x64 collector inside:
-`anticheat-unreal-plugin.zip`, `anticheat-unity-package.tgz` (and `.zip`) and
-`anticheat-godot-addon.zip`.
-
-[`integrations/`](integrations/) explains the integration model in one page
-(launcher or in-game sidecar, what runs where, and why every decision is made
-on your servers) and has small, MIT-licensed examples, not a production SDK:
-
-- [`integrations/backend`](integrations/backend/): your game server reserves a
-  telemetry session with the receiver and hands it to the client (Python,
-  stdlib only; tested in CI against the real receiver);
-- [Unity](integrations/unity/) (UPM package),
-  [Godot 4](integrations/godot/) (addon) and
-  [Unreal Engine 5](integrations/unreal/) (runtime plugin): start
-  `anticheat.exe` as a sidecar for the running Windows game with that session
-  and report its status to the game.
+**Start here:** [verified telemetry in your game in ~15 minutes](docs/indie-quickstart.md)
+takes an Unreal, Unity or Godot project from the release packages to a session
+your backend reports as `verified`; [`integrations/`](integrations/) has the
+engine examples and an example game backend.
 
 ## Features
 
-- **Collector** (`anticheat`): module inventory, executable-memory
-  classification, system-security posture, known kernel-device indicators,
-  and external overlay checks for one target process.
-- **Kernel driver** (`AcTelemetry.sys`, optional, Windows x64): process, image,
-  thread, and foreign process-handle notifications over a versioned IOCTL ABI.
-- **Tamper-evident log**: hash-chained JSONL with rotation and an offline
-  verifier (`tools/verify_log.py`); signed manifests pin module and driver
-  hashes (`tools/manifest_tool.py`).
-- **Delivery and supervision**: a bounded TLS shipper, a reference receiver
-  that anchors the chain, checks collector attestation and runs audit-only
-  correlation, and a watchdog that supervises the collector and shipper.
+- Collector: module inventory, executable-memory classification, posture checks.
+- Optional Windows x64 kernel driver: process, image, thread, handle events.
+- Hash-chained JSONL log with rotation, offline verifier, signed manifests.
+- TLS shipper, anchoring receiver with attestation and correlation, watchdog.
+
+## Build
+
+Windows (Visual Studio 2022, x64; use `windows-win32` for Win32):
+
+```powershell
+cmake --preset windows-x64
+cmake --build --preset windows-x64-release
+ctest --preset windows-x64-release
+```
+
+macOS:
+
+```bash
+cmake --preset macos
+cmake --build --preset macos-release
+```
+
+Linux:
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build
+```
+
+The kernel driver build is in [docs/building.md](docs/building.md#kernel-driver).
+
+## Run the collector
+
+User-mode telemetry only:
+
+```powershell
+.\build\Release\anticheat.exe --process game.exe --interval-ms 5000 --log anticheat-events.jsonl
+```
+
+User-mode telemetry plus optional kernel events:
+
+```powershell
+.\build\Release\anticheat.exe --pid 1234 --kernel --interval-ms 5000 --log anticheat-events.jsonl
+```
+
+Require an operational kernel driver (run as `SYSTEM`):
+
+```powershell
+.\build\Release\anticheat.exe --pid 1234 --require-kernel --log anticheat-events.jsonl
+```
+
+Also require Secure Boot, Code Integrity and HVCI, without test-signing or debug:
+
+```powershell
+.\build\Release\anticheat.exe --pid 1234 --require-kernel --require-secure-kernel --log anticheat-events.jsonl
+```
+
+All options and exit codes: [docs/cli.md](docs/cli.md).
+
+## Verify a log or a release
+
+Check a log's hash chain offline, oldest segment first:
+
+```bash
+python3 tools/verify_log.py anticheat-events.jsonl.1 anticheat-events.jsonl
+```
+
+## Ship the log to a receiver
+
+Start the reference receiver with TLS:
+
+```bash
+AC_RECEIVER_TOKEN=<endpoint-secret> AC_RECEIVER_OPERATOR_TOKEN=<operator-secret> \
+  python3 tools/reference_receiver.py --listen 0.0.0.0 --port 8443 \
+  --database anchors.sqlite3 --cert server-chain.pem --key server-key.pem
+```
+
+Ship the collector's log to it:
+
+```bash
+AC_RECEIVER_TOKEN=<endpoint-secret> python3 tools/telemetry_shipper.py \
+  --log anticheat-events.jsonl --endpoint https://telemetry.example.internal:8443 \
+  --ca-file receiver-ca.pem
+```
+
+Client certificates, attestation and spool limits:
+[docs/transport-integration.md](docs/transport-integration.md).
+
+Check a release package's Sigstore signature and checksums:
+
+```bash
+cosign verify-blob --bundle anticheat-x64.zip.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/amandykovxd/anticheat/.github/workflows/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com anticheat-x64.zip
+sha256sum --check SHA256SUMS
+```
+
+SLSA provenance: [docs/verifying-releases.md](docs/verifying-releases.md).
 
 ## Supported platforms
 
@@ -115,66 +152,32 @@ on your servers) and has small, MIT-licensed examples, not a production SDK:
 | Kernel driver | Windows x64 |
 | Shipper, receiver, watchdog, log verifier | Python 3.10+ on Linux, macOS, Windows |
 
-Use the x64 collector for x64 targets. Build requirements are in
-[docs/building.md](docs/building.md).
-
 ## Documentation
 
-Getting started:
-
-- [Indie quickstart](docs/indie-quickstart.md): verified telemetry in your game
-  in about 15 minutes
-- [Integration examples](integrations/): Unity, Godot, Unreal, example backend
-- [Building](docs/building.md): Windows, macOS, Linux, and the kernel driver
-
-Reference:
-
-- [Collector CLI](docs/cli.md): options, `--version`, exit codes
-- [Event schema](docs/event-schema.md)
-- [Deployment manifest](docs/manifest.md)
-- [Operations](docs/operations.md): production integration sequence, log
-  rotation, operational limits
-- [Driver integration](docs/driver-integration.md): IOCTL ABI and lifecycle
-- [Transport integration](docs/transport-integration.md)
-- [Watchdog service integration](docs/watchdog-integration.md)
-- [Correlation service integration](docs/correlation-integration.md)
-- [macOS integration](docs/macos-integration.md) and
-  [Linux integration](docs/linux-integration.md)
-
-Security:
-
-- [Security model](docs/security-model.md)
-- [Verifying releases](docs/verifying-releases.md)
-- [Adversarial analysis](docs/adversarial-analysis.md)
-- [DragonBurn defensive analysis](docs/dragonburn-threat-analysis.md)
-- [Public CS2 cheat defensive analysis](docs/public-cs2-cheat-analysis.md)
-
-Project:
-
-- [Testing](docs/testing.md), [repository layout](docs/repository-layout.md),
-  [roadmap](ROADMAP.md), [changelog](CHANGELOG.md), [support](SUPPORT.md)
-- [Engineering project contract](docs/project-board.md),
-  [engineering project](https://github.com/users/amandykovxd/projects/1),
-  [discussions](https://github.com/amandykovxd/anticheat/discussions),
-  [wiki source](docs/wiki/Home.md)
+- Start: [indie quickstart](docs/indie-quickstart.md), [integrations](integrations/),
+  [building](docs/building.md)
+- Reference: [CLI](docs/cli.md), [event schema](docs/event-schema.md),
+  [manifest](docs/manifest.md), [operations](docs/operations.md),
+  [driver](docs/driver-integration.md), [transport](docs/transport-integration.md),
+  [watchdog](docs/watchdog-integration.md), [correlation](docs/correlation-integration.md),
+  [macOS](docs/macos-integration.md), [Linux](docs/linux-integration.md)
+- Security: [security model](docs/security-model.md), [verifying releases](docs/verifying-releases.md),
+  [adversarial analysis](docs/adversarial-analysis.md), [DragonBurn](docs/dragonburn-threat-analysis.md),
+  [public CS2 cheats](docs/public-cs2-cheat-analysis.md)
+- Project: [testing](docs/testing.md), [layout](docs/repository-layout.md), [roadmap](ROADMAP.md),
+  [changelog](CHANGELOG.md), [support](SUPPORT.md), [project contract](docs/project-board.md),
+  [wiki](docs/wiki/Home.md), [discussions](https://github.com/amandykovxd/anticheat/discussions)
 
 ## Contributing
 
-Fork the repository, push a focused branch, and open a pull request; changes
-enter `main` through owner-reviewed pull requests with required CI checks.
-Read [CONTRIBUTING.md](CONTRIBUTING.md) first, then pick a
+Read [CONTRIBUTING.md](CONTRIBUTING.md), then pick a
 [`good first issue`](https://github.com/amandykovxd/anticheat/labels/good%20first%20issue)
 or [`help wanted`](https://github.com/amandykovxd/anticheat/labels/help%20wanted)
-task.
-
-Thanks to everyone who has contributed:
+task. Thanks to everyone who has contributed, including outside contributors
+[@kartikbhai23](https://github.com/kartikbhai23) ([#80](https://github.com/amandykovxd/anticheat/pull/80), Docker Compose receiver) and
+[@Bloemenstraat](https://github.com/Bloemenstraat) ([#88](https://github.com/amandykovxd/anticheat/pull/88), `.editorconfig`):
 
 [![Contributors](https://contrib.rocks/image?repo=amandykovxd/anticheat)](https://github.com/amandykovxd/anticheat/graphs/contributors)
 
-## Security
-
 Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+MIT licensed; see [LICENSE](LICENSE).
