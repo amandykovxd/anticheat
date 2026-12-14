@@ -1480,7 +1480,8 @@ static bool ac_test_simulate_loader(
     }
     mapped->size = image->size_of_image;
     mapped->base = base;
-    mapped->bytes = (uint8_t *)calloc(1u, mapped->size);
+    /* A fixed-size buffer: the allocation never depends on file contents. */
+    mapped->bytes = (uint8_t *)calloc(1u, AC_TEST_MAX_FIXTURE_BYTES);
     if (mapped->bytes == NULL) {
         return false;
     }
