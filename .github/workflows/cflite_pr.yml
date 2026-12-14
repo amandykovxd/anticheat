@@ -3,7 +3,7 @@ name: cflite-pr
 # ClusterFuzzLite code-change fuzzing: builds the targets in fuzz/ with
 # .clusterfuzzlite/build.sh and fuzzes those the pull request can affect for
 # a few minutes under AddressSanitizer. A crash or a failed invariant fails
-# the check and is attached as an artifact. See CONTRIBUTING.md, "Fuzzing".
+# the check and is attached as an artifact. See docs/testing.md, "Fuzzing".
 
 on:
   pull_request:

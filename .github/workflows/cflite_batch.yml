@@ -3,7 +3,7 @@ name: cflite-batch
 # ClusterFuzzLite batch fuzzing of main: every target in fuzz/ for an hour
 # per sanitizer each week. The grown corpus is kept as a workflow artifact,
 # where cflite-pr picks it up; crashes are attached as artifacts and fail the
-# run. See CONTRIBUTING.md, "Fuzzing".
+# run. See docs/testing.md, "Fuzzing".
 
 on:
   schedule:
