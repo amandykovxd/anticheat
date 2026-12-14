@@ -18,7 +18,7 @@ that made the change.
   fuzz coverage is unchanged. `portable.pe_fixtures_reproducible` checks
   the committed `pe_fixtures.h` against the generator. This clears the
   OpenSSF Scorecard Binary-Artifacts finding
-  ([#PR](https://github.com/amandykovxd/anticheat/pull/PR)).
+  ([#93](https://github.com/amandykovxd/anticheat/pull/93)).
 - A `rerun-unassigned` workflow re-runs, at most twice, a CI run whose only
   unsuccessful jobs were cancelled before getting a runner, so intermittent
   hosted macOS capacity no longer leaves `main` red. Jobs that failed while
