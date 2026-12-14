@@ -47,14 +47,16 @@ that made the change.
   `dynamic_value_relocations` and `hotpatch_table`, and `scan_completed`
   gains `integrity_hotpatches`, `integrity_guard_slots_checked` and
   `integrity_guard_hooks`. All reads stay within the existing integrity byte
-  and baseline budgets.
+  and baseline budgets
+  ([#91](https://github.com/amandykovxd/anticheat/pull/91)).
 - `tests/fixtures/pe/generate_pe_fixtures.py` generates PE compatibility
   fixtures for MSVC x64 (`/guard:cf`, EH continuation, TLS), MSVC x86
   (`/SAFESEH`, `/hotpatch`), MinGW-w64 TLS callbacks and a hostile image; the
   new `portable.pe_fixtures_reproducible` test checks the committed bytes
   against the generator. Nine new portable tests, including a loader
   simulation, and three new Windows tests cover the parser, the hot-patch
-  contract and the collector, and `fuzz_pe` now fuzzes the new parsing code.
+  contract and the collector, and `fuzz_pe` now fuzzes the new parsing code
+  ([#91](https://github.com/amandykovxd/anticheat/pull/91)).
 - `tools/docker/compose.yml` runs the reference receiver in a container for
   local evaluation next to a game backend: a digest-pinned, non-root image,
   tokens from `.env`, port bound to loopback, a health check, and a
