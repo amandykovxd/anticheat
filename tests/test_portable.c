@@ -716,6 +716,1011 @@ static void test_pe_relocation_block_loop_is_bounded(void)
     ac_pe_mask_free(&mask);
 }
 
+/* ------------------------------------------------------------------------
+ * Runtime metadata, range reconstruction and hot-patch contract, tested
+ * against the generated compatibility fixtures in tests/fixtures/pe/.
+ * ------------------------------------------------------------------------ */
+
+/* The generated fixtures are a few KiB; anything larger is not one of them. */
+#define AC_TEST_MAX_FIXTURE_BYTES (1u << 20)
+
+typedef struct AcTestFixture {
+    uint8_t *data;
+    size_t size;
+} AcTestFixture;
+
+static bool ac_test_load_fixture(const char *name, AcTestFixture *fixture)
+{
+    char path[1024];
+    FILE *file;
+    long length;
+
+    fixture->data = NULL;
+    fixture->size = 0;
+    (void)snprintf(path, sizeof(path), "%s/tests/fixtures/pe/%s", AC_TEST_SOURCE_DIR, name);
+    file = fopen(path, "rb");
+    if (file == NULL) {
+        fprintf(stderr, "cannot open fixture %s\n", path);
+        return false;
+    }
+    if (fseek(file, 0, SEEK_END) != 0 || (length = ftell(file)) <= 0 ||
+        length > (long)AC_TEST_MAX_FIXTURE_BYTES ||
+        fseek(file, 0, SEEK_SET) != 0) {
+        (void)fclose(file);
+        return false;
+    }
+    fixture->data = (uint8_t *)malloc((size_t)length);
+    if (fixture->data == NULL ||
+        fread(fixture->data, 1u, (size_t)length, file) != (size_t)length) {
+        free(fixture->data);
+        fixture->data = NULL;
+        (void)fclose(file);
+        return false;
+    }
+    (void)fclose(file);
+    fixture->size = (size_t)length;
+    return true;
+}
+
+static const AcPeControlTable *ac_test_find_table(
+    const AcPeRuntimeMetadata *metadata,
+    AcPeTableKind kind)
+{
+    uint32_t index;
+
+    for (index = 0; index < metadata->table_count; ++index) {
+        if (metadata->tables[index].kind == kind) {
+            return &metadata->tables[index];
+        }
+    }
+    return NULL;
+}
+
+static const AcPeLoaderSlot *ac_test_find_slot(
+    const AcPeRuntimeMetadata *metadata,
+    AcPeSlotKind kind)
+{
+    uint32_t index;
+
+    for (index = 0; index < metadata->slot_count; ++index) {
+        if (metadata->slots[index].kind == kind) {
+            return &metadata->slots[index];
+        }
+    }
+    return NULL;
+}
+
+static void ac_test_check_table(
+    const AcPeRuntimeMetadata *metadata,
+    AcPeTableKind kind,
+    uint32_t rva,
+    uint32_t entry_size,
+    uint32_t entry_count)
+{
+    const AcPeControlTable *table = ac_test_find_table(metadata, kind);
+
+    AC_CHECK(table != NULL);
+    if (table == NULL) {
+        fprintf(stderr, "missing table %s\n", ac_pe_table_name(kind));
+        return;
+    }
+    AC_CHECK(table->rva == rva);
+    AC_CHECK(table->entry_size == entry_size);
+    AC_CHECK(table->entry_count == entry_count);
+    AC_CHECK(table->validated_entries == entry_count);
+    AC_CHECK(table->invalid_entries == 0);
+}
+
+static void ac_test_check_slot(
+    const AcPeRuntimeMetadata *metadata,
+    AcPeSlotKind kind,
+    uint32_t rva,
+    uint32_t width,
+    bool function_pointer)
+{
+    const AcPeLoaderSlot *slot = ac_test_find_slot(metadata, kind);
+
+    AC_CHECK(slot != NULL);
+    if (slot == NULL) {
+        fprintf(stderr, "missing slot %s\n", ac_pe_slot_name(kind));
+        return;
+    }
+    AC_CHECK(slot->rva == rva);
+    AC_CHECK(slot->width == width);
+    AC_CHECK(slot->function_pointer == function_pointer);
+}
+
+/* Structural invariants that must hold for any input, hostile or not. */
+static void ac_test_check_metadata_bounds(
+    const AcPeImage *image,
+    const AcPeRuntimeMetadata *metadata)
+{
+    uint32_t index;
+
+    AC_CHECK(metadata->table_count <= AC_PE_MAX_CONTROL_TABLES);
+    AC_CHECK(metadata->slot_count <= AC_PE_MAX_LOADER_SLOTS);
+    for (index = 0; index < metadata->table_count && index < AC_PE_MAX_CONTROL_TABLES; ++index) {
+        const AcPeControlTable *table = &metadata->tables[index];
+
+        AC_CHECK(table->size != 0);
+        AC_CHECK((uint64_t)table->rva + table->size <= image->size_of_image);
+        AC_CHECK(table->invalid_entries <= table->validated_entries);
+        AC_CHECK(table->validated_entries <= AC_PE_MAX_VALIDATED_ENTRIES);
+    }
+    for (index = 0; index < metadata->slot_count && index < AC_PE_MAX_LOADER_SLOTS; ++index) {
+        const AcPeLoaderSlot *slot = &metadata->slots[index];
+
+        AC_CHECK((uint64_t)slot->rva + slot->width <= image->size_of_image);
+    }
+}
+
+#include "pe_fixtures.h"
+
+static void test_pe_metadata_msvc_x64(void)
+{
+    AcTestFixture fixture;
+    AcPeImage image;
+    AcPeRuntimeMetadata metadata;
+
+    AC_CHECK(ac_test_load_fixture(AC_FX_X64_FILE, &fixture));
+    if (fixture.data == NULL) {
+        return;
+    }
+    AC_CHECK(fixture.size == AC_FX_X64_FILE_SIZE);
+    AC_CHECK(ac_pe_parse(fixture.data, fixture.size, &image) == AC_PE_OK);
+    AC_CHECK(ac_pe_parse_runtime_metadata(&image, &metadata) == AC_PE_OK);
+
+    AC_CHECK(metadata.load_config_status == AC_PE_OK);
+    AC_CHECK(metadata.tls_status == AC_PE_OK);
+    AC_CHECK(metadata.exception_status == AC_PE_OK);
+    AC_CHECK(metadata.load_config_present);
+    AC_CHECK(metadata.tls_present);
+    AC_CHECK(metadata.exception_present);
+    AC_CHECK(metadata.load_config_size == 320u);
+    AC_CHECK(metadata.guard_flags == AC_FX_X64_GUARD_FLAGS);
+    AC_CHECK(!metadata.dynamic_value_relocations);
+    AC_CHECK(!metadata.hotpatch_table);
+
+    AC_CHECK(metadata.table_count == 5u);
+    ac_test_check_table(&metadata, AC_PE_TABLE_EXCEPTION, AC_FX_X64_PDATA_RVA, 12u, 3u);
+    ac_test_check_table(&metadata, AC_PE_TABLE_CFG_FUNCTIONS, AC_FX_X64_CFG_TABLE_RVA, 5u, 4u);
+    ac_test_check_table(&metadata, AC_PE_TABLE_CFG_LONGJUMP, AC_FX_X64_LONGJUMP_TABLE_RVA, 5u, 1u);
+    ac_test_check_table(&metadata, AC_PE_TABLE_EH_CONTINUATION, AC_FX_X64_EHCONT_TABLE_RVA, 5u, 1u);
+    ac_test_check_table(&metadata, AC_PE_TABLE_TLS_CALLBACKS, AC_FX_X64_TLS_CALLBACKS_RVA, 8u, 1u);
+    AC_CHECK(ac_test_find_table(&metadata, AC_PE_TABLE_SAFESEH) == NULL);
+    {
+        const AcPeControlTable *tls = ac_test_find_table(&metadata, AC_PE_TABLE_TLS_CALLBACKS);
+
+        /* One callback plus the null terminator. */
+        AC_CHECK(tls != NULL && tls->size == 16u);
+    }
+
+    AC_CHECK(metadata.slot_count == 4u);
+    ac_test_check_slot(&metadata, AC_PE_SLOT_SECURITY_COOKIE, AC_FX_X64_SECURITY_COOKIE_RVA, 8u, false);
+    ac_test_check_slot(&metadata, AC_PE_SLOT_GUARD_CHECK, AC_FX_X64_GUARD_CHECK_SLOT_RVA, 8u, true);
+    ac_test_check_slot(&metadata, AC_PE_SLOT_GUARD_DISPATCH, AC_FX_X64_GUARD_DISPATCH_SLOT_RVA, 8u, true);
+    ac_test_check_slot(&metadata, AC_PE_SLOT_TLS_INDEX, AC_FX_X64_TLS_INDEX_RVA, 4u, false);
+    ac_test_check_metadata_bounds(&image, &metadata);
+
+    AC_CHECK(strcmp(ac_pe_table_name(AC_PE_TABLE_CFG_FUNCTIONS), "cfg_function_table") == 0);
+    AC_CHECK(strcmp(ac_pe_slot_name(AC_PE_SLOT_GUARD_CHECK), "guard_check_icall") == 0);
+    AC_CHECK(strcmp(ac_pe_table_name(AC_PE_TABLE_NONE), "none") == 0);
+    AC_CHECK(strcmp(ac_pe_slot_name(AC_PE_SLOT_NONE), "none") == 0);
+    AC_CHECK(ac_pe_parse_runtime_metadata(NULL, &metadata) == AC_PE_ERR_MALFORMED);
+    AC_CHECK(ac_pe_parse_runtime_metadata(&image, NULL) == AC_PE_ERR_MALFORMED);
+
+    free(fixture.data);
+}
+
+static void test_pe_metadata_msvc_x86(void)
+{
+    AcTestFixture fixture;
+    AcPeImage image;
+    AcPeRuntimeMetadata metadata;
+
+    AC_CHECK(ac_test_load_fixture(AC_FX_X86_FILE, &fixture));
+    if (fixture.data == NULL) {
+        return;
+    }
+    AC_CHECK(ac_pe_parse(fixture.data, fixture.size, &image) == AC_PE_OK);
+    AC_CHECK(!image.is_64bit);
+    AC_CHECK(ac_pe_parse_runtime_metadata(&image, &metadata) == AC_PE_OK);
+
+    AC_CHECK(metadata.load_config_status == AC_PE_OK);
+    AC_CHECK(metadata.load_config_present);
+    AC_CHECK(!metadata.tls_present);
+    AC_CHECK(!metadata.exception_present);
+    AC_CHECK(metadata.table_count == 2u);
+    ac_test_check_table(&metadata, AC_PE_TABLE_SAFESEH, AC_FX_X86_SAFESEH_RVA, 4u, 2u);
+    ac_test_check_table(&metadata, AC_PE_TABLE_CFG_FUNCTIONS, AC_FX_X86_CFG_TABLE_RVA, 4u, 3u);
+    AC_CHECK(metadata.slot_count == 2u);
+    ac_test_check_slot(&metadata, AC_PE_SLOT_SECURITY_COOKIE, AC_FX_X86_SECURITY_COOKIE_RVA, 4u, false);
+    ac_test_check_slot(&metadata, AC_PE_SLOT_GUARD_CHECK, AC_FX_X86_GUARD_CHECK_SLOT_RVA, 4u, true);
+    ac_test_check_metadata_bounds(&image, &metadata);
+
+    free(fixture.data);
+}
+
+static void test_pe_metadata_mingw_tls(void)
+{
+    AcTestFixture fixture;
+    AcPeImage image;
+    AcPeRuntimeMetadata metadata;
+
+    AC_CHECK(ac_test_load_fixture(AC_FX_MINGW_FILE, &fixture));
+    if (fixture.data == NULL) {
+        return;
+    }
+    AC_CHECK(ac_pe_parse(fixture.data, fixture.size, &image) == AC_PE_OK);
+    AC_CHECK(ac_pe_parse_runtime_metadata(&image, &metadata) == AC_PE_OK);
+
+    AC_CHECK(!metadata.load_config_present);
+    AC_CHECK(metadata.load_config_status == AC_PE_OK);
+    AC_CHECK(metadata.tls_status == AC_PE_OK);
+    AC_CHECK(metadata.table_count == 2u);
+    ac_test_check_table(&metadata, AC_PE_TABLE_TLS_CALLBACKS, AC_FX_MINGW_TLS_CALLBACKS_RVA, 8u, 2u);
+    ac_test_check_table(&metadata, AC_PE_TABLE_EXCEPTION, AC_FX_MINGW_PDATA_RVA, 12u, 2u);
+    AC_CHECK(metadata.slot_count == 1u);
+    ac_test_check_slot(&metadata, AC_PE_SLOT_TLS_INDEX, AC_FX_MINGW_TLS_INDEX_RVA, 4u, false);
+
+    free(fixture.data);
+}
+
+static void ac_test_metadata_sweep(const uint8_t *original, size_t size, size_t start, size_t end)
+{
+    uint8_t *copy;
+    size_t position;
+    AcPeImage image;
+    AcPeRuntimeMetadata metadata;
+
+    if (size == 0 || size > AC_TEST_MAX_FIXTURE_BYTES) {
+        AC_CHECK(false);
+        return;
+    }
+    copy = (uint8_t *)malloc(size);
+    AC_CHECK(copy != NULL);
+    if (copy == NULL) {
+        return;
+    }
+    for (position = start; position < end && position < size; ++position) {
+        static const uint8_t values[] = {0x00u, 0xffu, 0x80u, 0x7fu};
+        size_t value;
+
+        for (value = 0; value < sizeof(values); ++value) {
+            memcpy(copy, original, size);
+            copy[position] = values[value];
+            if (ac_pe_parse(copy, size, &image) == AC_PE_OK) {
+                AC_CHECK(ac_pe_parse_runtime_metadata(&image, &metadata) == AC_PE_OK);
+                ac_test_check_metadata_bounds(&image, &metadata);
+            }
+        }
+    }
+    free(copy);
+}
+
+static void test_pe_metadata_hostile(void)
+{
+    AcTestFixture fixture;
+    AcPeImage image;
+    AcPeRuntimeMetadata metadata;
+    size_t length;
+
+    AC_CHECK(ac_test_load_fixture(AC_FX_HOSTILE_FILE, &fixture));
+    if (fixture.data == NULL) {
+        return;
+    }
+    AC_CHECK(ac_pe_parse(fixture.data, fixture.size, &image) == AC_PE_OK);
+    AC_CHECK(ac_pe_parse_runtime_metadata(&image, &metadata) == AC_PE_OK);
+    AC_CHECK(metadata.load_config_status == AC_PE_ERR_MALFORMED);
+    AC_CHECK(metadata.tls_status == AC_PE_ERR_MALFORMED);
+    AC_CHECK(metadata.exception_status == AC_PE_ERR_MALFORMED);
+    AC_CHECK(metadata.table_count == 0);
+    AC_CHECK(metadata.slot_count == 0);
+    AC_CHECK(!metadata.dynamic_value_relocations);
+    free(fixture.data);
+
+    AC_CHECK(ac_test_load_fixture(AC_FX_X64_FILE, &fixture));
+    if (fixture.data == NULL) {
+        return;
+    }
+
+    /* CFG count that overflows SizeOfImage: only the load config is lost. */
+    ac_test_put64(fixture.data, AC_FX_X64_LOAD_CONFIG_RAW + 136u, 0x4000000000000000ull);
+    AC_CHECK(ac_pe_parse(fixture.data, fixture.size, &image) == AC_PE_OK);
+    AC_CHECK(ac_pe_parse_runtime_metadata(&image, &metadata) == AC_PE_OK);
+    AC_CHECK(metadata.load_config_status == AC_PE_ERR_MALFORMED);
+    AC_CHECK(metadata.tls_status == AC_PE_OK);
+    AC_CHECK(metadata.exception_status == AC_PE_OK);
+    AC_CHECK(metadata.table_count == 2u);
+    AC_CHECK(ac_test_find_slot(&metadata, AC_PE_SLOT_GUARD_CHECK) == NULL);
+    AC_CHECK(ac_test_find_slot(&metadata, AC_PE_SLOT_TLS_INDEX) != NULL);
+    ac_test_put64(fixture.data, AC_FX_X64_LOAD_CONFIG_RAW + 136u, 4u);
+
+    /* A Size field too small to describe anything. */
+    ac_test_put32(fixture.data, AC_FX_X64_LOAD_CONFIG_RAW, 4u);
+    AC_CHECK(ac_pe_parse(fixture.data, fixture.size, &image) == AC_PE_OK);
+    AC_CHECK(ac_pe_parse_runtime_metadata(&image, &metadata) == AC_PE_OK);
+    AC_CHECK(metadata.load_config_status == AC_PE_ERR_MALFORMED);
+
+    /* A short (Windows 7 era) structure: fields past Size are not read. */
+    ac_test_put32(fixture.data, AC_FX_X64_LOAD_CONFIG_RAW, 112u);
+    AC_CHECK(ac_pe_parse(fixture.data, fixture.size, &image) == AC_PE_OK);
+    AC_CHECK(ac_pe_parse_runtime_metadata(&image, &metadata) == AC_PE_OK);
+    AC_CHECK(metadata.load_config_status == AC_PE_OK);
+    AC_CHECK(ac_test_find_slot(&metadata, AC_PE_SLOT_SECURITY_COOKIE) != NULL);
+    AC_CHECK(ac_test_find_slot(&metadata, AC_PE_SLOT_GUARD_CHECK) == NULL);
+    AC_CHECK(ac_test_find_table(&metadata, AC_PE_TABLE_CFG_FUNCTIONS) == NULL);
+    AC_CHECK(metadata.guard_flags == 0);
+    ac_test_put32(fixture.data, AC_FX_X64_LOAD_CONFIG_RAW, 320u);
+
+    /* Guard check slot below the image base. */
+    ac_test_put64(fixture.data, AC_FX_X64_LOAD_CONFIG_RAW + 112u, 0x1000u);
+    AC_CHECK(ac_pe_parse(fixture.data, fixture.size, &image) == AC_PE_OK);
+    AC_CHECK(ac_pe_parse_runtime_metadata(&image, &metadata) == AC_PE_OK);
+    AC_CHECK(metadata.load_config_status == AC_PE_ERR_MALFORMED);
+    ac_test_put64(
+        fixture.data,
+        AC_FX_X64_LOAD_CONFIG_RAW + 112u,
+        AC_FX_X64_IMAGE_BASE + AC_FX_X64_GUARD_CHECK_SLOT_RVA);
+
+    /* A TLS callback that points into data is counted, not trusted. */
+    ac_test_put64(
+        fixture.data,
+        AC_FX_X64_TLS_CALLBACKS_RAW,
+        AC_FX_X64_IMAGE_BASE + AC_FX_X64_CFG_TABLE_RVA);
+    AC_CHECK(ac_pe_parse(fixture.data, fixture.size, &image) == AC_PE_OK);
+    AC_CHECK(ac_pe_parse_runtime_metadata(&image, &metadata) == AC_PE_OK);
+    {
+        const AcPeControlTable *tls = ac_test_find_table(&metadata, AC_PE_TABLE_TLS_CALLBACKS);
+
+        AC_CHECK(tls != NULL && tls->invalid_entries == 1u);
+    }
+    ac_test_put64(
+        fixture.data,
+        AC_FX_X64_TLS_CALLBACKS_RAW,
+        AC_FX_X64_IMAGE_BASE + AC_FX_X64_TLS_CALLBACK_RVA);
+
+    /* AddressOfCallBacks outside the image drops only the TLS directory. */
+    ac_test_put64(fixture.data, AC_FX_X64_TLS_DIRECTORY_RAW + 24u, 0x10u);
+    AC_CHECK(ac_pe_parse(fixture.data, fixture.size, &image) == AC_PE_OK);
+    AC_CHECK(ac_pe_parse_runtime_metadata(&image, &metadata) == AC_PE_OK);
+    AC_CHECK(metadata.tls_status == AC_PE_ERR_MALFORMED);
+    AC_CHECK(metadata.load_config_status == AC_PE_OK);
+    AC_CHECK(ac_test_find_table(&metadata, AC_PE_TABLE_TLS_CALLBACKS) == NULL);
+    AC_CHECK(ac_test_find_slot(&metadata, AC_PE_SLOT_TLS_INDEX) == NULL);
+    ac_test_put64(
+        fixture.data,
+        AC_FX_X64_TLS_DIRECTORY_RAW + 24u,
+        AC_FX_X64_IMAGE_BASE + AC_FX_X64_TLS_CALLBACKS_RVA);
+
+    /* A runtime function whose begin address lies in data is invalid. */
+    ac_test_put32(fixture.data, AC_FX_X64_PDATA_RAW, AC_FX_X64_CFG_TABLE_RVA);
+    AC_CHECK(ac_pe_parse(fixture.data, fixture.size, &image) == AC_PE_OK);
+    AC_CHECK(ac_pe_parse_runtime_metadata(&image, &metadata) == AC_PE_OK);
+    {
+        const AcPeControlTable *pdata = ac_test_find_table(&metadata, AC_PE_TABLE_EXCEPTION);
+
+        AC_CHECK(pdata != NULL && pdata->invalid_entries == 1u);
+    }
+    ac_test_put32(fixture.data, AC_FX_X64_PDATA_RAW, AC_FX_X64_TEXT_RVA + 0x10u);
+
+    /* Every byte of the load config and TLS data replaced by boundary values,
+       and every truncation of the file, keeps all results inside the image. */
+    ac_test_metadata_sweep(
+        fixture.data,
+        fixture.size,
+        AC_FX_X64_LOAD_CONFIG_RAW,
+        AC_FX_X64_LOAD_CONFIG_RAW + 320u);
+    ac_test_metadata_sweep(
+        fixture.data,
+        fixture.size,
+        AC_FX_X64_TLS_DIRECTORY_RAW,
+        AC_FX_X64_TLS_CALLBACKS_RAW + 16u);
+    for (length = 0; length <= fixture.size; length += 7u) {
+        if (ac_pe_parse(fixture.data, length, &image) == AC_PE_OK) {
+            AC_CHECK(ac_pe_parse_runtime_metadata(&image, &metadata) == AC_PE_OK);
+            ac_test_check_metadata_bounds(&image, &metadata);
+        }
+    }
+
+    free(fixture.data);
+}
+
+static void test_pe_loader_slot_mask(void)
+{
+    AcTestFixture fixture;
+    AcPeImage image;
+    AcPeRuntimeMetadata metadata;
+    AcPeMask mask;
+
+    AC_CHECK(ac_test_load_fixture(AC_FX_X64_FILE, &fixture));
+    if (fixture.data == NULL) {
+        return;
+    }
+    AC_CHECK(ac_pe_parse(fixture.data, fixture.size, &image) == AC_PE_OK);
+    AC_CHECK(ac_pe_parse_runtime_metadata(&image, &metadata) == AC_PE_OK);
+
+    ac_pe_mask_init(&mask);
+    AC_CHECK(ac_pe_mask_loader_slots(&metadata, &mask) == AC_PE_OK);
+    ac_pe_mask_finalize(&mask);
+    AC_CHECK(ac_pe_mask_covers(&mask, AC_FX_X64_GUARD_CHECK_SLOT_RVA));
+    AC_CHECK(ac_pe_mask_covers(&mask, AC_FX_X64_GUARD_DISPATCH_SLOT_RVA + 7u));
+    AC_CHECK(!ac_pe_mask_covers(&mask, AC_FX_X64_GUARD_DISPATCH_SLOT_RVA + 8u));
+    AC_CHECK(ac_pe_mask_covers(&mask, AC_FX_X64_SECURITY_COOKIE_RVA + 7u));
+    AC_CHECK(ac_pe_mask_covers(&mask, AC_FX_X64_TLS_INDEX_RVA + 3u));
+    AC_CHECK(!ac_pe_mask_covers(&mask, AC_FX_X64_TLS_INDEX_RVA + 4u));
+    AC_CHECK(!ac_pe_mask_covers(&mask, AC_FX_X64_CFG_TABLE_RVA));
+    AC_CHECK(ac_pe_mask_loader_slots(NULL, &mask) == AC_PE_ERR_MALFORMED);
+    AC_CHECK(ac_pe_mask_loader_slots(&metadata, NULL) == AC_PE_ERR_MALFORMED);
+    ac_pe_mask_free(&mask);
+
+    free(fixture.data);
+}
+
+static void test_pe_materialize_range(void)
+{
+    AcTestFixture fixture;
+    AcPeImage image;
+    AcPeMask mask;
+    const AcPeSection *text;
+    uint8_t *by_section;
+    uint8_t *by_range;
+    uint8_t window[0x40];
+    const int64_t delta = -0x30000000ll;
+
+    AC_CHECK(ac_test_load_fixture(AC_FX_X64_FILE, &fixture));
+    if (fixture.data == NULL) {
+        return;
+    }
+    AC_CHECK(ac_pe_parse(fixture.data, fixture.size, &image) == AC_PE_OK);
+    text = ac_pe_find_section_by_rva(&image, AC_FX_X64_TEXT_RVA);
+    AC_CHECK(text != NULL);
+    by_section = (uint8_t *)malloc(AC_FX_X64_TEXT_SIZE);
+    by_range = (uint8_t *)malloc(AC_FX_X64_TEXT_SIZE);
+    AC_CHECK(by_section != NULL && by_range != NULL);
+    if (text == NULL || by_section == NULL || by_range == NULL) {
+        free(by_section);
+        free(by_range);
+        free(fixture.data);
+        return;
+    }
+
+    /* A whole section through either path yields identical bytes. */
+    ac_pe_mask_init(&mask);
+    AC_CHECK(ac_pe_materialize_section(&image, text, by_section, AC_FX_X64_TEXT_SIZE) == AC_PE_OK);
+    AC_CHECK(ac_pe_apply_relocations(&image, text, by_section, delta, &mask) == AC_PE_OK);
+    AC_CHECK(ac_pe_materialize_range(
+                 &image, AC_FX_X64_TEXT_RVA, AC_FX_X64_TEXT_SIZE, delta, by_range, &mask) ==
+             AC_PE_OK);
+    AC_CHECK(memcmp(by_section, by_range, AC_FX_X64_TEXT_SIZE) == 0);
+    AC_CHECK(ac_test_get64(by_range, AC_FX_X64_TEXT_RELOC_RVA - AC_FX_X64_TEXT_RVA) ==
+             (uint64_t)((int64_t)(AC_FX_X64_IMAGE_BASE + 0x3040u) + delta));
+
+    /* A sub-range starting mid-relocation is still rebased consistently. */
+    AC_CHECK(ac_pe_materialize_range(
+                 &image, AC_FX_X64_TEXT_RELOC_RVA, 8u, delta, window, &mask) == AC_PE_OK);
+    AC_CHECK(memcmp(window, by_range + (AC_FX_X64_TEXT_RELOC_RVA - AC_FX_X64_TEXT_RVA), 8u) == 0);
+
+    /* TLS callback array: relocated pointer, then the terminator. */
+    AC_CHECK(ac_pe_materialize_range(
+                 &image, AC_FX_X64_TLS_CALLBACKS_RVA, 16u, delta, window, &mask) == AC_PE_OK);
+    AC_CHECK(ac_test_get64(window, 0) ==
+             (uint64_t)((int64_t)(AC_FX_X64_IMAGE_BASE + AC_FX_X64_TLS_CALLBACK_RVA) + delta));
+    AC_CHECK(ac_test_get64(window, 8u) == 0);
+
+    /* Headers come from the start of the file. */
+    AC_CHECK(ac_pe_materialize_range(&image, 0, 0x40u, 0, window, &mask) == AC_PE_OK);
+    AC_CHECK(memcmp(window, fixture.data, 0x40u) == 0);
+
+    /* The gap between .rdata's end and .data is not file backed: zero and
+       masked. The range crosses from backed into unbacked bytes. */
+    ac_pe_mask_clear(&mask);
+    AC_CHECK(ac_pe_materialize_range(
+                 &image, AC_FX_X64_RDATA_RVA + 0x3f0u, 0x20u, 0, window, &mask) == AC_PE_OK);
+    ac_pe_mask_finalize(&mask);
+    AC_CHECK(!ac_pe_mask_covers(&mask, AC_FX_X64_RDATA_RVA + 0x3f0u));
+    AC_CHECK(ac_pe_mask_covers(&mask, AC_FX_X64_RDATA_RVA + 0x400u));
+    AC_CHECK(ac_pe_mask_covers(&mask, AC_FX_X64_RDATA_RVA + 0x40fu));
+    AC_CHECK(window[0x10] == 0 && window[0x1f] == 0);
+
+    /* Invalid requests. */
+    AC_CHECK(ac_pe_materialize_range(&image, 0, 0, 0, window, &mask) == AC_PE_ERR_MALFORMED);
+    AC_CHECK(ac_pe_materialize_range(
+                 &image, AC_FX_X64_SIZE_OF_IMAGE - 8u, 16u, 0, window, &mask) ==
+             AC_PE_ERR_MALFORMED);
+    AC_CHECK(ac_pe_materialize_range(
+                 &image, 0xfffffff8u, 16u, 0, window, &mask) == AC_PE_ERR_MALFORMED);
+    AC_CHECK(ac_pe_materialize_range(&image, 0, 8u, 0, window, NULL) == AC_PE_ERR_MALFORMED);
+    AC_CHECK(ac_pe_materialize_range(NULL, 0, 8u, 0, window, &mask) == AC_PE_ERR_MALFORMED);
+
+    ac_pe_mask_free(&mask);
+    free(by_section);
+    free(by_range);
+    free(fixture.data);
+}
+
+static void test_pe_find_difference(void)
+{
+    const uint8_t left[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    uint8_t right[8];
+    uint32_t first = 99;
+    uint32_t last = 99;
+
+    memcpy(right, left, sizeof(right));
+    AC_CHECK(!ac_pe_find_difference(left, right, sizeof(left), &first, &last));
+    AC_CHECK(first == 99 && last == 99);
+
+    right[3] = 0;
+    AC_CHECK(ac_pe_find_difference(left, right, sizeof(left), &first, &last));
+    AC_CHECK(first == 3 && last == 3);
+
+    right[0] = 0;
+    right[7] = 0;
+    AC_CHECK(ac_pe_find_difference(left, right, sizeof(left), &first, &last));
+    AC_CHECK(first == 0 && last == 7);
+
+    AC_CHECK(ac_pe_find_difference(left, right, sizeof(left), NULL, NULL));
+    AC_CHECK(!ac_pe_find_difference(left, right, 0, &first, &last));
+    AC_CHECK(!ac_pe_find_difference(NULL, right, 8u, &first, &last));
+}
+
+/* Applies the canonical hot patch at `entry` (offset in `code`). */
+static void ac_test_apply_hotpatch(uint8_t *code, uint32_t entry, int32_t displacement)
+{
+    code[entry - 5u] = 0xe9u;
+    ac_test_put32(code, entry - 4u, (uint32_t)displacement);
+    code[entry] = 0xebu;
+    code[entry + 1u] = 0xf9u;
+}
+
+static void test_pe_hotpatch_contract(void)
+{
+    AcTestFixture fixture;
+    AcPeImage image;
+    AcPeMask mask;
+    uint8_t expected[0x200];
+    uint8_t observed[0x200];
+    AcPeHotpatch patch;
+    const uint32_t cc_entry = AC_FX_X86_HOTPATCH_CC_ENTRY_RVA - AC_FX_X86_TEXT_RVA;
+    const uint32_t nop_entry = AC_FX_X86_HOTPATCH_NOP_ENTRY_RVA - AC_FX_X86_TEXT_RVA;
+    uint32_t start;
+
+    AC_CHECK(ac_test_load_fixture(AC_FX_X86_FILE, &fixture));
+    if (fixture.data == NULL) {
+        return;
+    }
+    AC_CHECK(ac_pe_parse(fixture.data, fixture.size, &image) == AC_PE_OK);
+    ac_pe_mask_init(&mask);
+    AC_CHECK(ac_pe_materialize_range(
+                 &image, AC_FX_X86_TEXT_RVA, sizeof(expected), 0, expected, &mask) == AC_PE_OK);
+
+    /* The x86 /hotpatch entry: mov edi, edi behind 0xCC padding. */
+    AC_CHECK(expected[cc_entry] == 0x8bu && expected[cc_entry + 1u] == 0xffu);
+    memcpy(observed, expected, sizeof(observed));
+    ac_test_apply_hotpatch(observed, cc_entry, 0x100);
+    AC_CHECK(ac_pe_match_hotpatch(expected, observed, sizeof(expected), AC_FX_X86_TEXT_RVA, &patch));
+    AC_CHECK(patch.entry_rva == AC_FX_X86_HOTPATCH_CC_ENTRY_RVA);
+    AC_CHECK(patch.padding_rva == AC_FX_X86_HOTPATCH_CC_ENTRY_RVA - 5u);
+    AC_CHECK(patch.padding_byte == 0xccu);
+    AC_CHECK(patch.displacement == 0x100);
+    AC_CHECK(ac_pe_hotpatch_target(&patch, 0x10000000u, false) ==
+             0x10000000u + AC_FX_X86_HOTPATCH_CC_ENTRY_RVA + 0x100u);
+
+    /* Every window that holds the 7 patched bytes classifies identically,
+       including windows that start or end exactly on the patch, as a
+       straddled 4 KiB block boundary produces. */
+    for (start = cc_entry - 12u; start <= cc_entry - 5u; ++start) {
+        uint32_t end;
+
+        for (end = cc_entry + 2u; end <= cc_entry + 10u; ++end) {
+            AcPeHotpatch window_patch;
+
+            AC_CHECK(ac_pe_match_hotpatch(
+                expected + start,
+                observed + start,
+                end - start,
+                AC_FX_X86_TEXT_RVA + start,
+                &window_patch));
+            AC_CHECK(window_patch.entry_rva == AC_FX_X86_HOTPATCH_CC_ENTRY_RVA);
+        }
+    }
+    /* A window that cuts off part of the patch cannot prove the contract. */
+    AC_CHECK(!ac_pe_match_hotpatch(
+        expected + cc_entry - 4u,
+        observed + cc_entry - 4u,
+        12u,
+        AC_FX_X86_TEXT_RVA + cc_entry - 4u,
+        &patch));
+    AC_CHECK(!ac_pe_match_hotpatch(
+        expected + cc_entry - 8u,
+        observed + cc_entry - 8u,
+        9u,
+        AC_FX_X86_TEXT_RVA + cc_entry - 8u,
+        &patch));
+
+    /* Negative displacement and 0x90 padding. */
+    memcpy(observed, expected, sizeof(observed));
+    ac_test_apply_hotpatch(observed, nop_entry, -0x1060);
+    AC_CHECK(ac_pe_match_hotpatch(expected, observed, sizeof(expected), AC_FX_X86_TEXT_RVA, &patch));
+    AC_CHECK(patch.entry_rva == AC_FX_X86_HOTPATCH_NOP_ENTRY_RVA);
+    AC_CHECK(patch.padding_byte == 0x90u);
+    AC_CHECK(ac_pe_hotpatch_target(&patch, 0x10000000u, false) == 0x10000000u);
+    /* Wraps modulo 2^32 for 32-bit images only. */
+    AC_CHECK(ac_pe_hotpatch_target(&patch, 0, false) == 0);
+    patch.displacement = -0x2000;
+    AC_CHECK(ac_pe_hotpatch_target(&patch, 0, false) == 0xfffff060u);
+    AC_CHECK(ac_pe_hotpatch_target(&patch, 0, true) == 0xfffffffffffff060ull);
+    AC_CHECK(ac_pe_hotpatch_target(NULL, 0, true) == 0);
+
+    /* Staged patch: padding written, entry not yet switched. */
+    memcpy(observed, expected, sizeof(observed));
+    ac_test_apply_hotpatch(observed, cc_entry, 0x100);
+    observed[cc_entry] = expected[cc_entry];
+    observed[cc_entry + 1u] = expected[cc_entry + 1u];
+    AC_CHECK(!ac_pe_match_hotpatch(expected, observed, sizeof(expected), AC_FX_X86_TEXT_RVA, &patch));
+
+    /* Entry switched to a short jump with no padding jump behind it. */
+    memcpy(observed, expected, sizeof(observed));
+    observed[cc_entry] = 0xebu;
+    observed[cc_entry + 1u] = 0xf9u;
+    AC_CHECK(!ac_pe_match_hotpatch(expected, observed, sizeof(expected), AC_FX_X86_TEXT_RVA, &patch));
+
+    /* Detours-style 5-byte jump at the entry. */
+    memcpy(observed, expected, sizeof(observed));
+    observed[cc_entry] = 0xe9u;
+    ac_test_put32(observed, cc_entry + 1u, 0x12345678u);
+    AC_CHECK(!ac_pe_match_hotpatch(expected, observed, sizeof(expected), AC_FX_X86_TEXT_RVA, &patch));
+
+    /* A hot patch plus one more modified byte is not a hot patch. */
+    memcpy(observed, expected, sizeof(observed));
+    ac_test_apply_hotpatch(observed, cc_entry, 0x100);
+    observed[cc_entry + 2u] ^= 0xffu;
+    AC_CHECK(!ac_pe_match_hotpatch(expected, observed, sizeof(expected), AC_FX_X86_TEXT_RVA, &patch));
+    memcpy(observed, expected, sizeof(observed));
+    ac_test_apply_hotpatch(observed, cc_entry, 0x100);
+    observed[0x1f0] ^= 0xffu;
+    AC_CHECK(!ac_pe_match_hotpatch(expected, observed, sizeof(expected), AC_FX_X86_TEXT_RVA, &patch));
+
+    /* The same bytes over real code instead of padding. */
+    memcpy(observed, expected, sizeof(observed));
+    ac_test_apply_hotpatch(observed, 0x25u, 0x100);
+    AC_CHECK(!ac_pe_match_hotpatch(expected, observed, sizeof(expected), AC_FX_X86_TEXT_RVA, &patch));
+
+    /* Mixed padding bytes are not linker padding. */
+    memcpy(observed, expected, sizeof(observed));
+    expected[cc_entry - 3u] = 0x90u;
+    ac_test_apply_hotpatch(observed, cc_entry, 0x100);
+    AC_CHECK(!ac_pe_match_hotpatch(expected, observed, sizeof(expected), AC_FX_X86_TEXT_RVA, &patch));
+    expected[cc_entry - 3u] = 0xccu;
+
+    /* Uniform bytes that are not padding (zeros, e.g. data merged into code). */
+    memset(expected + cc_entry - 5u, 0x00, 5u);
+    AC_CHECK(!ac_pe_match_hotpatch(expected, observed, sizeof(expected), AC_FX_X86_TEXT_RVA, &patch));
+    memset(expected + cc_entry - 5u, 0xcc, 5u);
+    AC_CHECK(ac_pe_match_hotpatch(expected, observed, sizeof(expected), AC_FX_X86_TEXT_RVA, &patch));
+
+    /* No difference, short windows and NULL arguments. */
+    AC_CHECK(!ac_pe_match_hotpatch(expected, expected, sizeof(expected), AC_FX_X86_TEXT_RVA, &patch));
+    AC_CHECK(!ac_pe_match_hotpatch(expected, observed, 6u, AC_FX_X86_TEXT_RVA, &patch));
+    AC_CHECK(!ac_pe_match_hotpatch(NULL, observed, sizeof(expected), 0, &patch));
+    AC_CHECK(!ac_pe_match_hotpatch(expected, observed, sizeof(expected), 0, NULL));
+    /* An entry RVA past 4 GiB cannot exist. */
+    memcpy(observed, expected, sizeof(observed));
+    ac_test_apply_hotpatch(observed, cc_entry, 0x100);
+    AC_CHECK(!ac_pe_match_hotpatch(
+        expected + cc_entry - 5u,
+        observed + cc_entry - 5u,
+        7u,
+        0xfffffffcu,
+        &patch));
+
+    ac_pe_mask_free(&mask);
+    free(fixture.data);
+
+    /* x64 functions have 6 bytes of padding; the last 5 carry the jump. */
+    AC_CHECK(ac_test_load_fixture(AC_FX_X64_FILE, &fixture));
+    if (fixture.data == NULL) {
+        return;
+    }
+    AC_CHECK(ac_pe_parse(fixture.data, fixture.size, &image) == AC_PE_OK);
+    ac_pe_mask_init(&mask);
+    AC_CHECK(ac_pe_materialize_range(
+                 &image, AC_FX_X64_TEXT_RVA, sizeof(expected), 0, expected, &mask) == AC_PE_OK);
+    memcpy(observed, expected, sizeof(observed));
+    ac_test_apply_hotpatch(observed, AC_FX_X64_HOTPATCH_ENTRY_RVA - AC_FX_X64_TEXT_RVA, -0x40);
+    AC_CHECK(ac_pe_match_hotpatch(expected, observed, sizeof(expected), AC_FX_X64_TEXT_RVA, &patch));
+    AC_CHECK(patch.entry_rva == AC_FX_X64_HOTPATCH_ENTRY_RVA);
+    AC_CHECK(ac_pe_hotpatch_target(&patch, AC_FX_X64_IMAGE_BASE, true) ==
+             AC_FX_X64_IMAGE_BASE + AC_FX_X64_HOTPATCH_ENTRY_RVA - 0x40u);
+    ac_pe_mask_free(&mask);
+    free(fixture.data);
+}
+
+/* ---- Loader simulation ---------------------------------------------------
+ * An independent, deliberately simple model of what the Windows loader does
+ * to an image: map headers and sections, apply base relocations, bind the
+ * IAT, and write the security cookie, TLS index and guard function pointers.
+ * The collector's pure pipeline must find no difference in any executable
+ * section or control table of the result, and must locate a single modified
+ * byte exactly. */
+
+typedef struct AcTestMapped {
+    uint8_t *bytes;
+    uint32_t size;
+    uint64_t base;
+} AcTestMapped;
+
+static uint32_t ac_test_get32(const uint8_t *buffer, size_t offset)
+{
+    return (uint32_t)buffer[offset] |
+           ((uint32_t)buffer[offset + 1u] << 8) |
+           ((uint32_t)buffer[offset + 2u] << 16) |
+           ((uint32_t)buffer[offset + 3u] << 24);
+}
+
+static bool ac_test_simulate_loader(
+    const AcPeImage *image,
+    const AcPeRuntimeMetadata *metadata,
+    uint64_t base,
+    AcTestMapped *mapped)
+{
+    const int64_t delta = (int64_t)(base - image->image_base);
+    const uint32_t pointer = image->is_64bit ? 8u : 4u;
+    const AcPeDirectory *reloc = &image->directories[AC_PE_DIRECTORY_BASERELOC];
+    const AcPeDirectory *iat = &image->directories[AC_PE_DIRECTORY_IAT];
+    uint16_t index;
+    uint32_t slot;
+
+    mapped->bytes = NULL;
+    /* The simulator trusts its fixtures' layout; bound it anyway. */
+    if (image->size_of_image == 0 || image->size_of_image > AC_TEST_MAX_FIXTURE_BYTES ||
+        image->size_of_headers > image->size_of_image ||
+        image->size_of_headers > image->size) {
+        return false;
+    }
+    mapped->size = image->size_of_image;
+    mapped->base = base;
+    /* A fixed-size buffer: the allocation never depends on file contents. */
+    mapped->bytes = (uint8_t *)calloc(1u, AC_TEST_MAX_FIXTURE_BYTES);
+    if (mapped->bytes == NULL) {
+        return false;
+    }
+#define AC_TEST_FITS(offset, width) ((uint64_t)(offset) + (width) <= (uint64_t)mapped->size)
+
+    memcpy(mapped->bytes, image->data, image->size_of_headers);
+    for (index = 0; index < image->section_count; ++index) {
+        const AcPeSection *section = &image->sections[index];
+        const uint32_t copy = section->raw_size < section->virtual_size
+            ? section->raw_size
+            : section->virtual_size;
+
+        if (!AC_TEST_FITS(section->virtual_address, copy) ||
+            (uint64_t)section->raw_offset + copy > image->size) {
+            goto fail;
+        }
+        memcpy(mapped->bytes + section->virtual_address, image->data + section->raw_offset, copy);
+    }
+
+    if (reloc->rva != 0) {
+        uint64_t cursor = reloc->rva;
+        const uint64_t limit = (uint64_t)reloc->rva + reloc->size;
+
+        if (limit > mapped->size) {
+            goto fail;
+        }
+        while (cursor + 8u <= limit) {
+            const uint32_t page = ac_test_get32(mapped->bytes, (size_t)cursor);
+            const uint32_t block = ac_test_get32(mapped->bytes, (size_t)cursor + 4u);
+            uint64_t entry;
+
+            if (block < 8u || cursor + block > limit) {
+                goto fail;
+            }
+            for (entry = cursor + 8u; entry + 2u <= cursor + block; entry += 2u) {
+                const uint16_t value = (uint16_t)(
+                    mapped->bytes[entry] | (mapped->bytes[entry + 1u] << 8));
+                const uint32_t target = page + (value & 0x0fffu);
+
+                if ((value >> 12) == 10u) {
+                    if (!AC_TEST_FITS(target, 8u)) {
+                        goto fail;
+                    }
+                    ac_test_put64(mapped->bytes, target,
+                                  ac_test_get64(mapped->bytes, target) + (uint64_t)delta);
+                } else if ((value >> 12) == 3u) {
+                    if (!AC_TEST_FITS(target, 4u)) {
+                        goto fail;
+                    }
+                    ac_test_put32(mapped->bytes, target,
+                                  ac_test_get32(mapped->bytes, target) + (uint32_t)delta);
+                }
+            }
+            cursor += block;
+        }
+    }
+
+    /* Bind imports to addresses in some other module. */
+    for (slot = 0; iat->rva != 0 && slot + pointer <= iat->size; slot += pointer) {
+        if (!AC_TEST_FITS((uint64_t)iat->rva + slot, pointer)) {
+            goto fail;
+        }
+        if (image->is_64bit) {
+            ac_test_put64(mapped->bytes, iat->rva + slot, 0x7ffb00001000ull + slot);
+        } else {
+            ac_test_put32(mapped->bytes, iat->rva + slot, 0x77001000u + slot);
+        }
+    }
+
+    for (slot = 0; slot < metadata->slot_count && slot < AC_PE_MAX_LOADER_SLOTS; ++slot) {
+        const AcPeLoaderSlot *loader_slot = &metadata->slots[slot];
+        const uint64_t value = loader_slot->function_pointer
+            ? 0x7ffb00002000ull + slot
+            : 0x5a5a5a5a5a5a5a5aull;
+
+        if (!AC_TEST_FITS(loader_slot->rva, loader_slot->width)) {
+            goto fail;
+        }
+        if (loader_slot->width == 8u) {
+            ac_test_put64(mapped->bytes, loader_slot->rva, value);
+        } else {
+            ac_test_put32(mapped->bytes, loader_slot->rva, (uint32_t)value);
+        }
+    }
+#undef AC_TEST_FITS
+    return true;
+
+fail:
+    free(mapped->bytes);
+    mapped->bytes = NULL;
+    return false;
+}
+
+/* Runs the collector's comparison over every executable section and control
+   table. Returns the number of differing ranges; the first differing RVA is
+   stored in `first_rva_out`. */
+static uint32_t ac_test_compare_mapped(
+    const AcPeImage *image,
+    const AcPeRuntimeMetadata *metadata,
+    const AcTestMapped *mapped,
+    uint32_t *first_rva_out)
+{
+    const int64_t delta = (int64_t)(mapped->base - image->image_base);
+    AcPeMask mask;
+    uint32_t ranges[AC_PE_MAX_SECTIONS + AC_PE_MAX_CONTROL_TABLES][2];
+    uint32_t range_count = 0;
+    uint32_t differences = 0;
+    uint32_t index;
+
+    ac_pe_mask_init(&mask);
+    AC_CHECK(ac_pe_mask_import_tables(image, &mask) == AC_PE_OK);
+    AC_CHECK(ac_pe_mask_loader_slots(metadata, &mask) == AC_PE_OK);
+
+    for (index = 0; index < image->section_count; ++index) {
+        if (ac_pe_section_is_executable(&image->sections[index])) {
+            ranges[range_count][0] = image->sections[index].virtual_address;
+            ranges[range_count][1] = image->sections[index].virtual_size;
+            ++range_count;
+        }
+    }
+    for (index = 0; index < metadata->table_count; ++index) {
+        ranges[range_count][0] = metadata->tables[index].rva;
+        ranges[range_count][1] = metadata->tables[index].size;
+        ++range_count;
+    }
+
+    for (index = 0; index < range_count; ++index) {
+        const uint32_t rva = ranges[index][0];
+        const uint32_t size = ranges[index][1];
+        uint8_t *expected = (uint8_t *)malloc(size);
+        uint8_t *observed = (uint8_t *)malloc(size);
+        uint32_t first = 0;
+
+        AC_CHECK(expected != NULL && observed != NULL);
+        if (expected != NULL && observed != NULL) {
+            AC_CHECK(ac_pe_materialize_range(image, rva, size, delta, expected, &mask) == AC_PE_OK);
+            ac_pe_mask_finalize(&mask);
+            memcpy(observed, mapped->bytes + rva, size);
+            ac_pe_mask_zero(&mask, expected, rva, size);
+            ac_pe_mask_zero(&mask, observed, rva, size);
+            if (ac_pe_find_difference(expected, observed, size, &first, NULL)) {
+                if (differences == 0) {
+                    *first_rva_out = rva + first;
+                }
+                ++differences;
+            }
+        }
+        free(expected);
+        free(observed);
+    }
+    ac_pe_mask_free(&mask);
+    return differences;
+}
+
+static void ac_test_simulate_fixture(const char *name, uint64_t base, uint32_t code_rva, uint32_t table_rva)
+{
+    AcTestFixture fixture;
+    AcPeImage image;
+    AcPeRuntimeMetadata metadata;
+    AcTestMapped mapped;
+    uint32_t first = 0;
+
+    AC_CHECK(ac_test_load_fixture(name, &fixture));
+    if (fixture.data == NULL) {
+        return;
+    }
+    AC_CHECK(ac_pe_parse(fixture.data, fixture.size, &image) == AC_PE_OK);
+    AC_CHECK(ac_pe_parse_runtime_metadata(&image, &metadata) == AC_PE_OK);
+    AC_CHECK(ac_test_simulate_loader(&image, &metadata, base, &mapped));
+    if (mapped.bytes == NULL) {
+        free(fixture.data);
+        return;
+    }
+
+    /* Supported loader fixups produce no difference. */
+    AC_CHECK(ac_test_compare_mapped(&image, &metadata, &mapped, &first) == 0);
+
+    /* The loader really wrote every slot: without the slot mask each one
+       would be a difference. */
+    {
+        uint32_t slot;
+
+        for (slot = 0; slot < metadata.slot_count; ++slot) {
+            const AcPeLoaderSlot *loader_slot = &metadata.slots[slot];
+            uint8_t on_disk[8];
+            AcPeMask scratch;
+
+            ac_pe_mask_init(&scratch);
+            AC_CHECK(ac_pe_materialize_range(
+                         &image,
+                         loader_slot->rva,
+                         loader_slot->width,
+                         (int64_t)(base - image.image_base),
+                         on_disk,
+                         &scratch) == AC_PE_OK);
+            AC_CHECK(memcmp(on_disk, mapped.bytes + loader_slot->rva, loader_slot->width) != 0);
+            ac_pe_mask_free(&scratch);
+        }
+    }
+
+    /* A one-byte instruction patch is located exactly. */
+    mapped.bytes[code_rva] ^= 0x01u;
+    AC_CHECK(ac_test_compare_mapped(&image, &metadata, &mapped, &first) == 1u);
+    AC_CHECK(first == code_rva);
+    mapped.bytes[code_rva] ^= 0x01u;
+
+    /* So is a modified control-table entry. */
+    if (table_rva != 0) {
+        mapped.bytes[table_rva + 1u] ^= 0x10u;
+        AC_CHECK(ac_test_compare_mapped(&image, &metadata, &mapped, &first) == 1u);
+        AC_CHECK(first == table_rva + 1u);
+        mapped.bytes[table_rva + 1u] ^= 0x10u;
+    }
+    AC_CHECK(ac_test_compare_mapped(&image, &metadata, &mapped, &first) == 0);
+
+    free(mapped.bytes);
+    free(fixture.data);
+}
+
+static void test_pe_loader_simulation(void)
+{
+    /* Rebased up, rebased down and loaded at the preferred base. */
+    ac_test_simulate_fixture(
+        AC_FX_X64_FILE, 0x7ff712340000ull,
+        AC_FX_X64_HOTPATCH_ENTRY_RVA + 3u, AC_FX_X64_CFG_TABLE_RVA);
+    ac_test_simulate_fixture(
+        AC_FX_X64_FILE, AC_FX_X64_IMAGE_BASE,
+        AC_FX_X64_TEXT_RELOC_RVA + 2u, AC_FX_X64_TLS_CALLBACKS_RVA);
+    ac_test_simulate_fixture(
+        AC_FX_X86_FILE, 0x00010000u,
+        AC_FX_X86_HOTPATCH_CC_ENTRY_RVA, AC_FX_X86_SAFESEH_RVA);
+    ac_test_simulate_fixture(
+        AC_FX_X86_FILE, 0x6f000000u,
+        AC_FX_X86_TEXT_RELOC_RVA, AC_FX_X86_CFG_TABLE_RVA);
+    ac_test_simulate_fixture(
+        AC_FX_MINGW_FILE, 0x10000000ull,
+        0x1010u, AC_FX_MINGW_TLS_CALLBACKS_RVA);
+}
+
 static void test_schedule_delay_bounds(void)
 {
     AC_CHECK(ac_schedule_delay_from_random(4000u, 6000u, 0u) == 4000u);
@@ -1834,6 +2839,15 @@ static const AcPortableTestCase g_test_cases[] = {
     {"pe_malformed_bounds", test_pe_rejects_malformed_input_without_overrun},
     {"pe_rejects_non_pe", test_pe_rejects_non_pe_and_unsupported},
     {"pe_relocation_bounds", test_pe_relocation_block_loop_is_bounded},
+    {"pe_metadata_msvc_x64", test_pe_metadata_msvc_x64},
+    {"pe_metadata_msvc_x86", test_pe_metadata_msvc_x86},
+    {"pe_metadata_mingw_tls", test_pe_metadata_mingw_tls},
+    {"pe_metadata_hostile", test_pe_metadata_hostile},
+    {"pe_loader_slot_mask", test_pe_loader_slot_mask},
+    {"pe_materialize_range", test_pe_materialize_range},
+    {"pe_find_difference", test_pe_find_difference},
+    {"pe_hotpatch_contract", test_pe_hotpatch_contract},
+    {"pe_loader_simulation", test_pe_loader_simulation},
     {"sha512_vectors", test_sha512_vectors},
     {"ed25519_rfc8032", test_ed25519_rfc8032},
     {"ed25519_malleability", test_ed25519_rejects_malleable_scalar},

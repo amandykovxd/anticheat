@@ -223,6 +223,8 @@ static void ac_integrity_baseline_release(AcIntegrityBaseline *baseline)
     baseline->iat_delay_load = NULL;
     baseline->iat_slot_count = 0;
     baseline->allocated_bytes = 0;
+    memset(&baseline->runtime, 0, sizeof(baseline->runtime));
+    memset(baseline->slot_expected, 0, sizeof(baseline->slot_expected));
     baseline->ready = false;
 }
 
@@ -363,13 +365,137 @@ static bool ac_integrity_collect_iat_slot(void *user, uint32_t slot_rva, bool de
     return true;
 }
 
-/* Rebuilds the expected in-memory bytes of every executable section from the
+/* Hashes a reconstructed range into 4 KiB SHA-256 blocks. Masked bytes are
+   zeroed first, exactly as the comparison zeroes them in observed memory. */
+static bool ac_integrity_hash_blocks(
+    AcContext *context,
+    AcIntegrityBaseline *baseline,
+    AcIntegritySection *target,
+    const uint8_t *materialized)
+{
+    uint32_t block_count;
+    uint32_t block;
+
+    block_count = target->size / AC_INTEGRITY_BLOCK_SIZE;
+    if (target->size % AC_INTEGRITY_BLOCK_SIZE != 0) {
+        ++block_count;
+    }
+    target->block_count = block_count;
+    target->block_hashes = (uint8_t *)malloc(
+        (size_t)block_count * AC_SHA256_DIGEST_SIZE);
+    if (target->block_hashes == NULL) {
+        return false;
+    }
+
+    for (block = 0; block < block_count; ++block) {
+        const uint32_t offset = block * AC_INTEGRITY_BLOCK_SIZE;
+        uint32_t remaining;
+        uint32_t length;
+
+        if (offset >= target->size) {
+            break;
+        }
+        remaining = target->size - offset;
+        length = remaining < AC_INTEGRITY_BLOCK_SIZE
+            ? remaining
+            : AC_INTEGRITY_BLOCK_SIZE;
+
+        if (length == 0 || length > AC_INTEGRITY_BLOCK_SIZE ||
+            (uint64_t)offset + length > target->size) {
+            break;
+        }
+
+        (void)memcpy_s(
+            context->integrity_expected,
+            AC_INTEGRITY_BLOCK_SIZE,
+            materialized + offset,
+            length);
+        ac_pe_mask_zero(
+            &baseline->mask,
+            context->integrity_expected,
+            target->rva + offset,
+            length);
+        ac_sha256(
+            context->integrity_expected,
+            length,
+            target->block_hashes + (size_t)block * AC_SHA256_DIGEST_SIZE);
+    }
+
+    if (block != block_count) {
+        free(target->block_hashes);
+        target->block_hashes = NULL;
+        return false;
+    }
+    return true;
+}
+
+static bool ac_integrity_range_overlaps_executable(
+    const AcPeImage *image,
+    uint32_t rva,
+    uint32_t size)
+{
+    const uint64_t end = (uint64_t)rva + size;
+    uint16_t index;
+
+    for (index = 0; index < image->section_count; ++index) {
+        const AcPeSection *section = &image->sections[index];
+        const uint64_t section_end =
+            (uint64_t)section->virtual_address + section->virtual_size;
+
+        if (ac_pe_section_is_executable(section) &&
+            section->virtual_address < end &&
+            rva < section_end) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Stores the relocated on-disk value of every loader-written function
+   pointer, so a scan can tell "never written" from "redirected". */
+static void ac_integrity_capture_slots(
+    AcIntegrityBaseline *baseline,
+    const AcPeImage *image,
+    int64_t delta)
+{
+    uint32_t index;
+
+    for (index = 0;
+         index < baseline->runtime.slot_count && index < AC_PE_MAX_LOADER_SLOTS;
+         ++index) {
+        const AcPeLoaderSlot *slot = &baseline->runtime.slots[index];
+        uint8_t bytes[8] = {0};
+        AcPeMask scratch;
+        uint64_t value = 0;
+        uint32_t byte;
+
+        baseline->slot_expected[index] = 0;
+        if (!slot->function_pointer || slot->width > sizeof(bytes)) {
+            continue;
+        }
+        ac_pe_mask_init(&scratch);
+        if (ac_pe_materialize_range(image, slot->rva, slot->width, delta, bytes, &scratch) ==
+            AC_PE_OK) {
+            for (byte = 0; byte < slot->width; ++byte) {
+                value |= (uint64_t)bytes[byte] << (8u * byte);
+            }
+            baseline->slot_expected[index] = value;
+        }
+        ac_pe_mask_free(&scratch);
+    }
+}
+
+/* Rebuilds the expected in-memory bytes of every executable section, and of
+   every read-only control table the loader and runtime consult, from the
    file on disk, normalising the differences the loader legitimately
    introduces, and stores one SHA-256 per block.
 
-   Mask ordering note: relocation and unbacked-range entries are always inside
-   the section being processed, so hashing a section with a mask that is only
-   partially populated for later sections is safe. */
+   Mask ordering note: loader slots and import tables are masked before any
+   range is hashed. Relocation and unbacked-range entries are always inside
+   the range being processed, and control tables that touch an executable
+   section are skipped (the section comparison covers them), so hashing a
+   range with a mask that is only partially populated for later ranges is
+   safe. */
 static bool ac_integrity_build_baseline(
     AcContext *context,
     AcIntegrityBaseline *baseline,
@@ -382,7 +508,7 @@ static bool ac_integrity_build_baseline(
     AcPeImage image;
     AcPeStatus status;
     int64_t delta;
-    uint16_t index;
+    uint32_t index;
     size_t section_capacity;
     bool ok = true;
 
@@ -419,7 +545,17 @@ static bool ac_integrity_build_baseline(
         return false;
     }
 
-    section_capacity = image.section_count;
+    /* Per-directory problems are reported as anomalies, not as an
+       unavailable module: the sections can still be validated. */
+    (void)ac_pe_parse_runtime_metadata(&image, &baseline->runtime);
+    if (ac_pe_mask_loader_slots(&baseline->runtime, &baseline->mask) != AC_PE_OK) {
+        free(file_data);
+        ac_integrity_mark_unavailable(baseline, "out_of_memory");
+        return false;
+    }
+    ac_integrity_capture_slots(baseline, &image, delta);
+
+    section_capacity = (size_t)image.section_count + baseline->runtime.table_count;
     baseline->sections = (AcIntegritySection *)calloc(
         section_capacity == 0 ? 1u : section_capacity,
         sizeof(AcIntegritySection));
@@ -435,8 +571,6 @@ static bool ac_integrity_build_baseline(
         const AcPeSection *section = &image.sections[index];
         AcIntegritySection *target;
         uint8_t *materialized;
-        uint32_t block_count;
-        uint32_t block;
 
         if (!ac_pe_section_is_executable(section) || section->virtual_size == 0) {
             continue;
@@ -481,68 +615,78 @@ static bool ac_integrity_build_baseline(
 
         ac_pe_mask_finalize(&baseline->mask);
 
-        block_count = section->virtual_size / AC_INTEGRITY_BLOCK_SIZE;
-        if (section->virtual_size % AC_INTEGRITY_BLOCK_SIZE != 0) {
-            ++block_count;
-        }
         target = &baseline->sections[baseline->section_count];
         memcpy(target->name, section->name, AC_PE_SECTION_NAME_SIZE);
         target->rva = section->virtual_address;
         target->size = section->virtual_size;
-        target->block_count = block_count;
-        target->block_hashes = (uint8_t *)malloc(
-            (size_t)block_count * AC_SHA256_DIGEST_SIZE);
-        if (target->block_hashes == NULL) {
+        target->table = AC_PE_TABLE_NONE;
+        target->entry_size = 0;
+        if (!ac_integrity_hash_blocks(context, baseline, target, materialized)) {
             free(materialized);
             ok = false;
             break;
         }
 
-        for (block = 0; block < block_count; ++block) {
-            const uint32_t offset = block * AC_INTEGRITY_BLOCK_SIZE;
-            uint32_t remaining;
-            uint32_t length;
+        baseline->allocated_bytes +=
+            (uint64_t)target->block_count * AC_SHA256_DIGEST_SIZE;
+        ++baseline->section_count;
+        free(materialized);
+    }
 
-            if (offset >= section->virtual_size) {
-                ok = false;
-                break;
-            }
-            remaining = section->virtual_size - offset;
-            length = remaining < AC_INTEGRITY_BLOCK_SIZE
-                ? remaining
-                : AC_INTEGRITY_BLOCK_SIZE;
+    for (index = 0; index < baseline->runtime.table_count && ok; ++index) {
+        const AcPeControlTable *table = &baseline->runtime.tables[index];
+        const AcPeSection *container;
+        AcIntegritySection *target;
+        uint8_t *materialized;
+        AcPeStatus table_status;
 
-            if (length == 0 || length > AC_INTEGRITY_BLOCK_SIZE ||
-                (uint64_t)offset + length > section->virtual_size) {
-                ok = false;
-                break;
-            }
-
-            (void)memcpy_s(
-                context->integrity_expected,
-                AC_INTEGRITY_BLOCK_SIZE,
-                materialized + offset,
-                length);
-            ac_pe_mask_zero(
-                &baseline->mask,
-                context->integrity_expected,
-                section->virtual_address + offset,
-                length);
-            ac_sha256(
-                context->integrity_expected,
-                length,
-                target->block_hashes + (size_t)block * AC_SHA256_DIGEST_SIZE);
+        if (table->size == 0 ||
+            table->size > context->policy.integrity_max_file_bytes ||
+            baseline->section_count >= section_capacity ||
+            ac_integrity_range_overlaps_executable(&image, table->rva, table->size)) {
+            continue;
         }
 
-        if (!ok) {
-            free(target->block_hashes);
-            target->block_hashes = NULL;
-            free(materialized);
+        materialized = (uint8_t *)malloc(table->size);
+        if (materialized == NULL) {
+            ok = false;
             break;
         }
+        table_status = ac_pe_materialize_range(
+            &image,
+            table->rva,
+            table->size,
+            delta,
+            materialized,
+            &baseline->mask);
+        if (table_status != AC_PE_OK) {
+            free(materialized);
+            if (table_status == AC_PE_ERR_NO_MEMORY) {
+                ok = false;
+                break;
+            }
+            continue;
+        }
+        ac_pe_mask_finalize(&baseline->mask);
 
+        target = &baseline->sections[baseline->section_count];
+        container = ac_pe_find_section_by_rva(&image, table->rva);
+        if (container != NULL) {
+            memcpy(target->name, container->name, AC_PE_SECTION_NAME_SIZE);
+        } else {
+            target->name[0] = '\0';
+        }
+        target->rva = table->rva;
+        target->size = table->size;
+        target->table = table->kind;
+        target->entry_size = table->entry_size;
+        if (!ac_integrity_hash_blocks(context, baseline, target, materialized)) {
+            free(materialized);
+            ok = false;
+            break;
+        }
         baseline->allocated_bytes +=
-            (uint64_t)block_count * AC_SHA256_DIGEST_SIZE;
+            (uint64_t)target->block_count * AC_SHA256_DIGEST_SIZE;
         ++baseline->section_count;
         free(materialized);
     }
@@ -638,7 +782,10 @@ static void ac_integrity_report_module_event(
     AcDedupDecision decision;
     char path_utf8[MAX_PATH * 3];
     char escaped_path[MAX_PATH * 6];
-    char details[MAX_PATH * 6 + AC_MANIFEST_CONSTRAINT_JSON_SIZE + 1024];
+    /* Room for the module path plus an extra payload that may itself carry
+       an escaped path (module_hotpatch_observed), so snprintf never cuts a
+       record into invalid JSON. */
+    char details[MAX_PATH * 12 + AC_MANIFEST_CONSTRAINT_JSON_SIZE + 2048];
     uint64_t fingerprint;
 
     if (!ac_wide_to_utf8(baseline->path, path_utf8, sizeof(path_utf8))) {
@@ -673,6 +820,94 @@ static void ac_integrity_report_module_event(
     ++stats->emitted;
 }
 
+static const char *ac_integrity_directory_state(bool present, AcPeStatus status)
+{
+    if (!present) {
+        return "absent";
+    }
+    return status == AC_PE_OK ? "present" : ac_pe_status_name(status);
+}
+
+/* Reports, once per baseline, runtime directories that could not be parsed
+   and control-table entries that do not point into executable code. Both
+   describe the file on disk, so they are structural signals rather than
+   evidence of in-memory tampering. */
+static void ac_integrity_report_anomalies(
+    AcContext *context,
+    const AcTarget *target,
+    const AcIntegrityBaseline *baseline,
+    uint64_t scan_id,
+    AcScanStats *stats)
+{
+    const AcPeRuntimeMetadata *runtime = &baseline->runtime;
+    static const char *const names[3] = {
+        "load_config",
+        "tls_directory",
+        "exception_directory"
+    };
+    bool present[3];
+    AcPeStatus statuses[3];
+    char extra[320];
+    uint32_t index;
+
+    present[0] = runtime->load_config_present;
+    present[1] = runtime->tls_present;
+    present[2] = runtime->exception_present;
+    statuses[0] = runtime->load_config_status;
+    statuses[1] = runtime->tls_status;
+    statuses[2] = runtime->exception_status;
+
+    for (index = 0; index < 3u; ++index) {
+        if (!present[index] || statuses[index] == AC_PE_OK) {
+            continue;
+        }
+        (void)snprintf(
+            extra,
+            sizeof(extra),
+            "\"table\":\"%s\",\"status\":\"%s\","
+            "\"reason\":\"runtime_directory_malformed\",",
+            names[index],
+            ac_pe_status_name(statuses[index]));
+        ac_integrity_report_module_event(
+            context,
+            target->pid,
+            AC_SEVERITY_MEDIUM,
+            "module_control_table_anomaly",
+            baseline,
+            scan_id,
+            extra,
+            stats);
+    }
+
+    for (index = 0; index < runtime->table_count && index < AC_PE_MAX_CONTROL_TABLES; ++index) {
+        const AcPeControlTable *table = &runtime->tables[index];
+
+        if (table->invalid_entries == 0) {
+            continue;
+        }
+        (void)snprintf(
+            extra,
+            sizeof(extra),
+            "\"table\":\"%s\",\"table_rva\":\"0x%08x\",\"entries\":%u,"
+            "\"validated_entries\":%u,\"invalid_entries\":%u,"
+            "\"reason\":\"control_table_entry_outside_executable_section\",",
+            ac_pe_table_name(table->kind),
+            table->rva,
+            table->entry_count,
+            table->validated_entries,
+            table->invalid_entries);
+        ac_integrity_report_module_event(
+            context,
+            target->pid,
+            AC_SEVERITY_MEDIUM,
+            "module_control_table_anomaly",
+            baseline,
+            scan_id,
+            extra,
+            stats);
+    }
+}
+
 static void ac_integrity_report_identity(
     AcContext *context,
     const AcTarget *target,
@@ -693,12 +928,29 @@ static void ac_integrity_report_identity(
         sizeof(extra),
         "\"file_sha256\":\"%s\",\"file_size\":%" PRIu64
         ",\"file_time\":%" PRIu64 ",\"volume_serial\":%u,"
-        "\"file_index\":%" PRIu64 ",\"reason\":\"module_identity_observed\",",
+        "\"file_index\":%" PRIu64 ",\"load_config\":\"%s\","
+        "\"tls_directory\":\"%s\",\"exception_directory\":\"%s\","
+        "\"control_tables\":%u,\"guard_flags\":\"0x%08x\","
+        "\"dynamic_value_relocations\":%s,\"hotpatch_table\":%s,"
+        "\"reason\":\"module_identity_observed\",",
         digest,
         baseline->file_size,
         baseline->file_time,
         baseline->volume_serial,
-        baseline->file_index);
+        baseline->file_index,
+        ac_integrity_directory_state(
+            baseline->runtime.load_config_present,
+            baseline->runtime.load_config_status),
+        ac_integrity_directory_state(
+            baseline->runtime.tls_present,
+            baseline->runtime.tls_status),
+        ac_integrity_directory_state(
+            baseline->runtime.exception_present,
+            baseline->runtime.exception_status),
+        baseline->runtime.table_count,
+        baseline->runtime.guard_flags,
+        baseline->runtime.dynamic_value_relocations ? "true" : "false",
+        baseline->runtime.hotpatch_table ? "true" : "false");
     ac_integrity_report_module_event(
         context,
         target->pid,
@@ -709,6 +961,7 @@ static void ac_integrity_report_identity(
         extra,
         stats);
     baseline->identity_reported = true;
+    ac_integrity_report_anomalies(context, target, baseline, scan_id, stats);
 
     if (context->policy.manifest != NULL &&
         context->policy.manifest->trusted &&
@@ -884,29 +1137,32 @@ static bool ac_integrity_file_identity_matches(
            identity.volume_serial == baseline->volume_serial;
 }
 
-/* Re-derives the expected bytes of one block so the exact modified RVA and the
-   surrounding bytes can be reported. Only runs when a block already mismatched. */
-static bool ac_integrity_locate_difference(
+typedef enum AcIntegrityBlockVerdict {
+    AC_INTEGRITY_BLOCK_MODIFIED = 0,
+    AC_INTEGRITY_BLOCK_HOTPATCH
+} AcIntegrityBlockVerdict;
+
+/* Re-derives the expected bytes of a whole compared range from the file, with
+   the baseline mask applied, so the exact modified RVA, the surrounding bytes
+   and a possible hot patch can be reported. Only runs when a block already
+   mismatched. The caller frees *expected_out. */
+static bool ac_integrity_expected_range(
     AcContext *context,
     const AcIntegrityBaseline *baseline,
     const AcIntegritySection *section,
     const AcModule *module,
-    uint32_t block_offset,
-    uint32_t block_length,
-    const uint8_t *observed,
-    uint32_t *diff_offset_out,
-    uint8_t *expected_out)
+    uint8_t **expected_out)
 {
     uint8_t *file_data = NULL;
     size_t file_size = 0;
     AcFileIdentity identity;
     uint8_t digest[AC_SHA256_DIGEST_SIZE];
     AcPeImage image;
-    const AcPeSection *pe_section;
-    uint8_t *materialized = NULL;
-    bool located = false;
-    uint32_t index;
+    AcPeMask scratch_mask;
+    uint8_t *materialized;
+    bool ok = false;
 
+    *expected_out = NULL;
     if (!ac_read_file_bounded(
             module->path,
             context->policy.integrity_max_file_bytes,
@@ -916,62 +1172,116 @@ static bool ac_integrity_locate_difference(
             digest)) {
         return false;
     }
-
-    if (ac_pe_parse(file_data, file_size, &image) != AC_PE_OK) {
+    /* A different file cannot explain the bytes the baseline was built from. */
+    if (memcmp(digest, baseline->file_sha256, sizeof(digest)) != 0 ||
+        ac_pe_parse(file_data, file_size, &image) != AC_PE_OK) {
         free(file_data);
         return false;
     }
 
-    pe_section = ac_pe_find_section_by_rva(&image, section->rva);
-    if (pe_section == NULL || pe_section->virtual_size != section->size) {
-        free(file_data);
-        return false;
-    }
-
-    materialized = (uint8_t *)malloc(pe_section->virtual_size);
+    materialized = (uint8_t *)malloc(section->size);
     if (materialized == NULL) {
         free(file_data);
         return false;
     }
 
-    if (ac_pe_materialize_section(
+    ac_pe_mask_init(&scratch_mask);
+    if (ac_pe_materialize_range(
             &image,
-            pe_section,
+            section->rva,
+            section->size,
+            (int64_t)((uint64_t)module->base - image.image_base),
             materialized,
-            pe_section->virtual_size) == AC_PE_OK) {
-        AcPeMask scratch_mask;
-
-        ac_pe_mask_init(&scratch_mask);
-        if (ac_pe_apply_relocations(
-                &image,
-                pe_section,
-                materialized,
-                (int64_t)((uint64_t)module->base - image.image_base),
-                &scratch_mask) == AC_PE_OK) {
-            memcpy(expected_out, materialized + block_offset, block_length);
-            ac_pe_mask_zero(
-                &baseline->mask,
-                expected_out,
-                section->rva + block_offset,
-                block_length);
-
-            for (index = 0; index < block_length; ++index) {
-                if (expected_out[index] != observed[index]) {
-                    *diff_offset_out = index;
-                    located = true;
-                    break;
-                }
-            }
-        }
-        ac_pe_mask_free(&scratch_mask);
+            &scratch_mask) == AC_PE_OK) {
+        ac_pe_mask_zero(&baseline->mask, materialized, section->rva, section->size);
+        ok = true;
     }
-
-    free(materialized);
+    ac_pe_mask_free(&scratch_mask);
     free(file_data);
-    return located;
+
+    if (!ok) {
+        free(materialized);
+        return false;
+    }
+    *expected_out = materialized;
+    return true;
 }
 
-static void ac_integrity_report_section_block(
+static void ac_integrity_module_path_at(
+    const AcContext *context,
+    uint64_t address,
+    char *escaped,
+    size_t escaped_size)
+{
+    char path_utf8[MAX_PATH * 3];
+    size_t index;
+
+    (void)strcpy_s(escaped, escaped_size, "");
+    for (index = 0; index < context->modules.count; ++index) {
+        const AcModule *candidate = &context->modules.items[index];
+
+        if (address >= (uint64_t)candidate->base &&
+            address - (uint64_t)candidate->base < (uint64_t)candidate->size) {
+            if (ac_wide_to_utf8(candidate->path, path_utf8, sizeof(path_utf8))) {
+                (void)ac_json_escape(path_utf8, escaped, escaped_size);
+            }
+            return;
+        }
+    }
+}
+
+/* Applies the hot-patch contract (see ac_pe_match_hotpatch) around the first
+   differing byte of a block. The window reaches 6 bytes before and 7 bytes
+   after that byte, so a patch split across two 4 KiB blocks is recognised
+   from either side; every other difference in the block must fall inside
+   it. */
+static bool ac_integrity_match_hotpatch(
+    AcContext *context,
+    const AcTarget *target,
+    const AcIntegrityBaseline *baseline,
+    const AcIntegritySection *section,
+    const uint8_t *expected_range,
+    uint32_t first_difference,
+    uint32_t last_difference,
+    AcScanStats *stats,
+    AcPeHotpatch *patch_out)
+{
+    uint8_t observed[AC_PE_HOTPATCH_WINDOW * 2u];
+    const uint32_t window_start = first_difference > AC_PE_HOTPATCH_WINDOW - 1u
+        ? first_difference - (AC_PE_HOTPATCH_WINDOW - 1u)
+        : 0;
+    const uint32_t window_end = section->size - first_difference > AC_PE_HOTPATCH_WINDOW
+        ? first_difference + AC_PE_HOTPATCH_WINDOW
+        : section->size;
+    const uint32_t length = window_end - window_start;
+    SIZE_T read_bytes = 0;
+
+    if (section->table != AC_PE_TABLE_NONE ||
+        last_difference >= window_end ||
+        length > sizeof(observed) ||
+        stats->integrity_bytes >= context->policy.integrity_budget_bytes) {
+        return false;
+    }
+    if (!ReadProcessMemory(
+            target->process,
+            (LPCVOID)(baseline->base + section->rva + window_start),
+            observed,
+            length,
+            &read_bytes) ||
+        read_bytes != (SIZE_T)length) {
+        return false;
+    }
+    stats->integrity_bytes += length;
+    ac_pe_mask_zero(&baseline->mask, observed, section->rva + window_start, length);
+    return ac_pe_match_hotpatch(
+        expected_range + window_start,
+        observed,
+        length,
+        section->rva + window_start,
+        patch_out);
+}
+
+static AcIntegrityBlockVerdict ac_integrity_report_section_block(
     AcContext *context,
     const AcTarget *target,
     const AcIntegrityBaseline *baseline,
@@ -989,71 +1299,165 @@ static void ac_integrity_report_section_block(
     char observed_hash_hex[AC_SHA256_HEX_SIZE];
     char expected_bytes[AC_INTEGRITY_HEX_PREVIEW * 2u + 1u];
     char observed_bytes[AC_INTEGRITY_HEX_PREVIEW * 2u + 1u];
-    char extra[768];
+    char extra[MAX_PATH * 6 + 1024];
+    char location[160];
+    char pattern[96];
     /* Section names are raw header bytes chosen by the module author. */
     char section_name[(AC_PE_SECTION_NAME_SIZE - 1u) * 6u + 1u];
-    uint8_t expected_block[AC_INTEGRITY_BLOCK_SIZE];
+    uint8_t *expected_range = NULL;
     uint32_t diff_offset = 0;
+    uint32_t last_offset = 0;
     uint32_t preview;
-    bool located;
+    bool located = false;
+    AcPeHotpatch patch;
 
     ac_sha256_to_hex(expected_hash, expected_hash_hex);
     ac_sha256_to_hex(observed_hash, observed_hash_hex);
     (void)ac_json_escape(section->name, section_name, sizeof(section_name));
+    (void)strcpy_s(pattern, sizeof(pattern), "\"pattern\":\"unclassified\",");
 
-    located = ac_integrity_locate_difference(
-        context,
-        baseline,
-        section,
-        module,
-        block_offset,
-        block_length,
-        observed,
-        &diff_offset,
-        expected_block);
+    if (ac_integrity_expected_range(context, baseline, section, module, &expected_range)) {
+        located = ac_pe_find_difference(
+            expected_range + block_offset,
+            observed,
+            block_length,
+            &diff_offset,
+            &last_offset);
+    }
+
+    if (located &&
+        ac_integrity_match_hotpatch(
+            context,
+            target,
+            baseline,
+            section,
+            expected_range,
+            block_offset + diff_offset,
+            block_offset + last_offset,
+            stats,
+            &patch)) {
+        const uint64_t jump_target =
+            ac_pe_hotpatch_target(&patch, (uint64_t)baseline->base, baseline->is_64bit);
+
+        if (ac_range_index_contains(&context->module_ranges, (uintptr_t)jump_target, 1u)) {
+            char target_module[MAX_PATH * 6];
+
+            ac_integrity_module_path_at(context, jump_target, target_module, sizeof(target_module));
+            (void)snprintf(
+                extra,
+                sizeof(extra),
+                "\"section\":\"%s\",\"entry_rva\":\"0x%08x\","
+                "\"padding_rva\":\"0x%08x\",\"padding_byte\":\"0x%02x\","
+                "\"target\":\"0x%" PRIx64 "\",\"target_module\":\"%s\","
+                "\"reason\":\"hotpatch_into_loaded_module\",",
+                section_name,
+                patch.entry_rva,
+                patch.padding_rva,
+                patch.padding_byte,
+                jump_target,
+                target_module);
+            ac_integrity_report_module_event(
+                context,
+                target->pid,
+                AC_SEVERITY_LOW,
+                "module_hotpatch_observed",
+                baseline,
+                scan_id,
+                extra,
+                stats);
+            free(expected_range);
+            return AC_INTEGRITY_BLOCK_HOTPATCH;
+        }
+        (void)snprintf(
+            pattern,
+            sizeof(pattern),
+            "\"pattern\":\"hotpatch_outside_loaded_modules\","
+            "\"hotpatch_target\":\"0x%" PRIx64 "\",",
+            jump_target);
+    }
 
     preview = block_length - diff_offset < AC_INTEGRITY_HEX_PREVIEW
         ? block_length - diff_offset
         : AC_INTEGRITY_HEX_PREVIEW;
     if (located) {
-        ac_bytes_to_hex(expected_block + diff_offset, preview, expected_bytes);
+        ac_bytes_to_hex(expected_range + block_offset + diff_offset, preview, expected_bytes);
         ac_bytes_to_hex(observed + diff_offset, preview, observed_bytes);
+        (void)snprintf(
+            location,
+            sizeof(location),
+            "\"modified_rva\":\"0x%08x\",",
+            section->rva + block_offset + diff_offset);
     } else {
         (void)strcpy_s(expected_bytes, sizeof(expected_bytes), "");
         (void)strcpy_s(observed_bytes, sizeof(observed_bytes), "");
+        (void)strcpy_s(location, sizeof(location), "\"modified_rva\":null,");
     }
+    free(expected_range);
 
-    if (located) {
+    if (section->table != AC_PE_TABLE_NONE) {
+        char entry_index[32];
+
+        if (located && section->entry_size != 0) {
+            (void)snprintf(
+                entry_index,
+                sizeof(entry_index),
+                "%u",
+                (block_offset + diff_offset) / section->entry_size);
+        } else {
+            (void)strcpy_s(entry_index, sizeof(entry_index), "null");
+        }
         (void)snprintf(
             extra,
             sizeof(extra),
-            "\"section\":\"%s\",\"block_rva\":\"0x%08x\",\"block_size\":%u,"
-            "\"modified_rva\":\"0x%08x\",\"expected_sha256\":\"%s\","
-            "\"observed_sha256\":\"%s\",\"expected_bytes\":\"%s\","
-            "\"observed_bytes\":\"%s\","
-            "\"reason\":\"executable_section_modified\",",
+            "\"section\":\"%s\",\"table\":\"%s\",\"table_rva\":\"0x%08x\","
+            "\"table_size\":%u,\"entry_index\":%s,"
+            "\"block_rva\":\"0x%08x\",\"block_size\":%u,%s"
+            "\"expected_sha256\":\"%s\",\"observed_sha256\":\"%s\","
+            "\"expected_bytes\":\"%s\",\"observed_bytes\":\"%s\","
+            "\"reason\":\"control_table_modified\",",
             section_name,
+            ac_pe_table_name(section->table),
+            section->rva,
+            section->size,
+            entry_index,
             section->rva + block_offset,
             block_length,
-            section->rva + block_offset + diff_offset,
+            location,
             expected_hash_hex,
             observed_hash_hex,
             expected_bytes,
             observed_bytes);
-    } else {
-        (void)snprintf(
+        ac_integrity_report_module_event(
+            context,
+            target->pid,
+            AC_SEVERITY_HIGH,
+            "module_control_table_modified",
+            baseline,
+            scan_id,
             extra,
-            sizeof(extra),
-            "\"section\":\"%s\",\"block_rva\":\"0x%08x\",\"block_size\":%u,"
-            "\"modified_rva\":null,\"expected_sha256\":\"%s\","
-            "\"observed_sha256\":\"%s\","
-            "\"reason\":\"executable_section_modified\",",
-            section_name,
-            section->rva + block_offset,
-            block_length,
-            expected_hash_hex,
-            observed_hash_hex);
+            stats);
+        return AC_INTEGRITY_BLOCK_MODIFIED;
     }
+
+    (void)snprintf(
+        extra,
+        sizeof(extra),
+        "\"section\":\"%s\",\"block_rva\":\"0x%08x\",\"block_size\":%u,"
+        "%s\"expected_sha256\":\"%s\",\"observed_sha256\":\"%s\","
+        "%s%s%s%s%s%s"
+        "\"reason\":\"executable_section_modified\",",
+        section_name,
+        section->rva + block_offset,
+        block_length,
+        location,
+        expected_hash_hex,
+        observed_hash_hex,
+        located ? "\"expected_bytes\":\"" : "",
+        located ? expected_bytes : "",
+        located ? "\",\"observed_bytes\":\"" : "",
+        located ? observed_bytes : "",
+        located ? "\"," : "",
+        pattern);
 
     ac_integrity_report_module_event(
         context,
@@ -1064,6 +1468,7 @@ static void ac_integrity_report_section_block(
         scan_id,
         extra,
         stats);
+    return AC_INTEGRITY_BLOCK_MODIFIED;
 }
 
 static bool ac_integrity_compare_sections(
@@ -1119,23 +1524,99 @@ static bool ac_integrity_compare_sections(
                 continue;
             }
 
-            ++stats->integrity_blocks_modified;
-            ac_integrity_report_section_block(
-                context,
-                target,
-                baseline,
-                section,
-                module,
-                offset,
-                length,
-                context->integrity_block,
-                expected_hash,
-                observed_hash,
-                scan_id,
-                stats);
+            if (ac_integrity_report_section_block(
+                    context,
+                    target,
+                    baseline,
+                    section,
+                    module,
+                    offset,
+                    length,
+                    context->integrity_block,
+                    expected_hash,
+                    observed_hash,
+                    scan_id,
+                    stats) == AC_INTEGRITY_BLOCK_HOTPATCH) {
+                ++stats->integrity_hotpatches;
+            } else {
+                ++stats->integrity_blocks_modified;
+            }
         }
     }
 
+    return true;
+}
+
+/* Loader-written function pointers (CFG check and dispatch, XFG, guarded
+   memcpy, RF routines) are excluded from byte comparison. Each must still
+   hold either its relocated on-disk value (never written) or an address
+   inside a loader-visible module; anything else disables or redirects the
+   guard. */
+static bool ac_integrity_check_guard_slots(
+    AcContext *context,
+    const AcTarget *target,
+    const AcIntegrityBaseline *baseline,
+    uint64_t scan_id,
+    AcScanStats *stats)
+{
+    size_t reported = 0;
+    uint32_t index;
+
+    for (index = 0;
+         index < baseline->runtime.slot_count && index < AC_PE_MAX_LOADER_SLOTS;
+         ++index) {
+        const AcPeLoaderSlot *slot = &baseline->runtime.slots[index];
+        uint64_t pointer = 0;
+        SIZE_T read_bytes = 0;
+        char extra[320];
+
+        if (!slot->function_pointer || slot->width > sizeof(pointer)) {
+            continue;
+        }
+        if (stats->integrity_bytes >= context->policy.integrity_budget_bytes ||
+            reported >= AC_INTEGRITY_MAX_HOOK_EVENTS) {
+            return stats->integrity_bytes < context->policy.integrity_budget_bytes;
+        }
+        if (!ReadProcessMemory(
+                target->process,
+                (LPCVOID)(baseline->base + slot->rva),
+                &pointer,
+                slot->width,
+                &read_bytes) ||
+            read_bytes != (SIZE_T)slot->width) {
+            continue;
+        }
+        stats->integrity_bytes += slot->width;
+        ++stats->integrity_guard_slots_checked;
+
+        if (pointer == baseline->slot_expected[index] ||
+            (pointer != 0 &&
+             ac_range_index_contains(&context->module_ranges, (uintptr_t)pointer, 1u))) {
+            continue;
+        }
+
+        ++stats->integrity_guard_hooks;
+        ++reported;
+        (void)snprintf(
+            extra,
+            sizeof(extra),
+            "\"slot\":\"%s\",\"slot_rva\":\"0x%08x\",\"target\":\"0x%" PRIx64 "\","
+            "\"expected\":\"0x%" PRIx64 "\","
+            "\"reason\":\"guard_pointer_outside_loaded_modules\",",
+            ac_pe_slot_name(slot->kind),
+            slot->rva,
+            pointer,
+            baseline->slot_expected[index]);
+        ac_integrity_report_module_event(
+            context,
+            target->pid,
+            AC_SEVERITY_HIGH,
+            "guard_function_pointer_hook",
+            baseline,
+            scan_id,
+            extra,
+            stats);
+    }
     return true;
 }
 
@@ -1444,6 +1925,14 @@ void ac_verify_module_integrity(
         }
         if (complete) {
             complete = ac_integrity_check_imports(
+                context,
+                target,
+                baseline,
+                scan_id,
+                stats);
+        }
+        if (complete) {
+            complete = ac_integrity_check_guard_slots(
                 context,
                 target,
                 baseline,
