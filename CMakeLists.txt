@@ -31,6 +31,7 @@ include(CTest)
 if(BUILD_TESTING)
     add_executable(anticheat_portable_tests tests/test_portable.c)
     target_link_libraries(anticheat_portable_tests PRIVATE anticheat_portable)
+    target_include_directories(anticheat_portable_tests PRIVATE tests/fixtures/pe)
     target_compile_definitions(anticheat_portable_tests PRIVATE
         AC_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     ac_enable_warnings(anticheat_portable_tests)
@@ -60,6 +61,15 @@ if(BUILD_TESTING)
         pe_malformed_bounds
         pe_rejects_non_pe
         pe_relocation_bounds
+        pe_metadata_msvc_x64
+        pe_metadata_msvc_x86
+        pe_metadata_mingw_tls
+        pe_metadata_hostile
+        pe_loader_slot_mask
+        pe_materialize_range
+        pe_find_difference
+        pe_hotpatch_contract
+        pe_loader_simulation
         sha512_vectors
         ed25519_rfc8032
         ed25519_malleability
@@ -102,6 +112,20 @@ if(BUILD_TESTING)
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
                 ENVIRONMENT
                     "PYTHONDONTWRITEBYTECODE=1;PYTHONWARNINGS=error::ResourceWarning"
+        )
+        add_test(
+            NAME portable.pe_fixtures_reproducible
+            COMMAND
+                ${Python3_EXECUTABLE}
+                tests/fixtures/pe/generate_pe_fixtures.py --check
+        )
+        set_tests_properties(
+            portable.pe_fixtures_reproducible
+            PROPERTIES
+                LABELS "portable"
+                TIMEOUT 30
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1"
         )
         add_test(
             NAME manifest.signing
