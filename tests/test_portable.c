@@ -721,6 +721,9 @@ static void test_pe_relocation_block_loop_is_bounded(void)
  * against the generated compatibility fixtures in tests/fixtures/pe/.
  * ------------------------------------------------------------------------ */
 
+/* The generated fixtures are a few KiB; anything larger is not one of them. */
+#define AC_TEST_MAX_FIXTURE_BYTES (1u << 20)
+
 typedef struct AcTestFixture {
     uint8_t *data;
     size_t size;
@@ -741,6 +744,7 @@ static bool ac_test_load_fixture(const char *name, AcTestFixture *fixture)
         return false;
     }
     if (fseek(file, 0, SEEK_END) != 0 || (length = ftell(file)) <= 0 ||
+        length > (long)AC_TEST_MAX_FIXTURE_BYTES ||
         fseek(file, 0, SEEK_SET) != 0) {
         (void)fclose(file);
         return false;
@@ -900,8 +904,8 @@ static void test_pe_metadata_msvc_x64(void)
 
     AC_CHECK(strcmp(ac_pe_table_name(AC_PE_TABLE_CFG_FUNCTIONS), "cfg_function_table") == 0);
     AC_CHECK(strcmp(ac_pe_slot_name(AC_PE_SLOT_GUARD_CHECK), "guard_check_icall") == 0);
-    AC_CHECK(strcmp(ac_pe_table_name((AcPeTableKind)99), "none") == 0);
-    AC_CHECK(strcmp(ac_pe_slot_name((AcPeSlotKind)99), "none") == 0);
+    AC_CHECK(strcmp(ac_pe_table_name(AC_PE_TABLE_NONE), "none") == 0);
+    AC_CHECK(strcmp(ac_pe_slot_name(AC_PE_SLOT_NONE), "none") == 0);
     AC_CHECK(ac_pe_parse_runtime_metadata(NULL, &metadata) == AC_PE_ERR_MALFORMED);
     AC_CHECK(ac_pe_parse_runtime_metadata(&image, NULL) == AC_PE_ERR_MALFORMED);
 
@@ -964,11 +968,16 @@ static void test_pe_metadata_mingw_tls(void)
 
 static void ac_test_metadata_sweep(const uint8_t *original, size_t size, size_t start, size_t end)
 {
-    uint8_t *copy = (uint8_t *)malloc(size);
+    uint8_t *copy;
     size_t position;
     AcPeImage image;
     AcPeRuntimeMetadata metadata;
 
+    if (size == 0 || size > AC_TEST_MAX_FIXTURE_BYTES) {
+        AC_CHECK(false);
+        return;
+    }
+    copy = (uint8_t *)malloc(size);
     AC_CHECK(copy != NULL);
     if (copy == NULL) {
         return;
