@@ -113,6 +113,14 @@ UTF-8, LF line endings, a final newline, and spaces (4 for C, Python and
 CMake; 2 for YAML and JSON), with tabs for Godot scripts and the Unreal
 plugin. Make sure your editor applies it.
 
+`indent_size` governs block indentation only. Keep the existing alignment of
+block comments (` * ` under the opening `/*`) and of wrapped expressions and
+argument lists; don't re-indent them to a multiple of 4. If you run
+[editorconfig-checker](https://github.com/editorconfig-checker/editorconfig-checker),
+disable its indentation-size check (`--disable-indent-size`), which reports
+those aligned lines as errors. Don't send whole-tree reformatting PRs; fix
+formatting in the lines you change.
+
 ## Issue selection
 
 Issues labeled

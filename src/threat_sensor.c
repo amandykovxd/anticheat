@@ -355,10 +355,10 @@ void ac_threat_sensor_report_posture(
     (void)snprintf(
         details,
         sizeof(details),
-        "{\"configured_vulnerable_driver_blocklist\":\"%s\"," 
-        "\"configured_hvci\":\"%s\",\"configured_vbs\":\"%s\"," 
-        "\"configured_run_as_ppl\":\"%s\",\"source\":\"registry\"," 
-        "\"source_trust\":\"untrusted_user_mode\"," 
+        "{\"configured_vulnerable_driver_blocklist\":\"%s\","
+        "\"configured_hvci\":\"%s\",\"configured_vbs\":\"%s\","
+        "\"configured_run_as_ppl\":\"%s\",\"source\":\"registry\","
+        "\"source_trust\":\"untrusted_user_mode\","
         "\"verdict\":\"telemetry_only\"}",
         ac_configured_state_name(blocklist),
         ac_configured_state_name(hvci),
@@ -697,10 +697,10 @@ static bool ac_emit_indicator(
     (void)snprintf(
         details,
         sizeof(details),
-        "{\"indicator_set\":\"%s\",\"category\":\"%s\"," 
-        "\"indicator\":\"%s\",\"observed_name\":\"%s\"," 
-        "\"observed_pid\":%lu,\"first_seen\":%s," 
-        "\"occurrences\":%" PRIu64 ",\"source_trust\":\"untrusted_user_mode\"," 
+        "{\"indicator_set\":\"%s\",\"category\":\"%s\","
+        "\"indicator\":\"%s\",\"observed_name\":\"%s\","
+        "\"observed_pid\":%lu,\"first_seen\":%s,"
+        "\"occurrences\":%" PRIu64 ",\"source_trust\":\"untrusted_user_mode\","
         "\"verdict\":\"signal_only\"}",
         AC_THREAT_INDICATOR_SET,
         category,
@@ -1133,11 +1133,11 @@ static BOOL CALLBACK ac_find_overlay_candidate(HWND window, LPARAM parameter)
     (void)snprintf(
         details,
         sizeof(details),
-        "{\"owner_pid\":%lu,\"target_pid\":%lu," 
-        "\"topmost\":%s,\"transparent\":%s,\"layered\":%s," 
-        "\"no_activate\":%s,\"ui_access\":%s," 
-        "\"capture_excluded\":%s,\"overlap_per_mille\":%u," 
-        "\"source_trust\":\"untrusted_user_mode\"," 
+        "{\"owner_pid\":%lu,\"target_pid\":%lu,"
+        "\"topmost\":%s,\"transparent\":%s,\"layered\":%s,"
+        "\"no_activate\":%s,\"ui_access\":%s,"
+        "\"capture_excluded\":%s,\"overlap_per_mille\":%u,"
+        "\"source_trust\":\"untrusted_user_mode\","
         "\"verdict\":\"signal_only\"}",
         (unsigned long)owner_pid,
         (unsigned long)search->target_pid,
@@ -1302,16 +1302,16 @@ void ac_threat_sensor_scan(
     (void)snprintf(
         details,
         sizeof(details),
-        "{\"scan_id\":%" PRIu64 ",\"processes_visited\":%zu," 
+        "{\"scan_id\":%" PRIu64 ",\"processes_visited\":%zu,"
         "\"device_names_visited\":%zu,"
         "\"native_device_names_visited\":%zu,\"windows_visited\":%zu,"
         "\"indicators_observed\":%zu,\"overlay_candidates\":%zu,"
         "\"indirect_dispatch_candidates\":%zu,"
-        "\"events_emitted\":%zu,\"events_suppressed\":%zu," 
-        "\"process_inventory_complete\":%s," 
-        "\"device_inventory_complete\":%s," 
+        "\"events_emitted\":%zu,\"events_suppressed\":%zu,"
+        "\"process_inventory_complete\":%s,"
+        "\"device_inventory_complete\":%s,"
         "\"native_device_inventory_complete\":%s,"
-        "\"window_inventory_complete\":%s," 
+        "\"window_inventory_complete\":%s,"
         "\"source_trust\":\"untrusted_user_mode\"}",
         scan_id,
         stats.processes_visited,
