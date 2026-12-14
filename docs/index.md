@@ -13,24 +13,49 @@ The implementation records telemetry only. It does not patch memory, hide
 objects, block image loads, terminate processes, or implement account
 enforcement.
 
-## Technical documentation
+## Getting started
+
+- [Indie quickstart: verified telemetry in your game in ~15 minutes](indie-quickstart.html)
+- [Game engine integration examples (Unity, Godot, Unreal, backend)](https://github.com/amandykovxd/anticheat/tree/main/integrations)
+- [Building on Windows, macOS, and Linux, and the kernel driver](building.html)
+
+## Reference
+
+- [Collector CLI](cli.html)
+- [Event schema](event-schema.html)
+- [Deployment manifest](manifest.html)
+- [Operations: integration sequence, log rotation, operational limits](operations.html)
+- [Driver ABI and lifecycle](driver-integration.html)
+- [Authenticated transport and remote anchoring](transport-integration.html)
+- [Watchdog service integration](watchdog-integration.html)
+- [Audit-only correlation service](correlation-integration.html)
+- [macOS integration](macos-integration.html)
+- [Linux integration](linux-integration.html)
+
+## Security
+
+- [Security model](security-model.html)
+- [Verifying releases](verifying-releases.html)
+- [Adversarial analysis](adversarial-analysis.html)
+- [DragonBurn defensive analysis](dragonburn-threat-analysis.html)
+- [Public CS2 cheat defensive analysis](public-cs2-cheat-analysis.html)
+- [Security policy and vulnerability reporting](https://github.com/amandykovxd/anticheat/blob/main/SECURITY.md)
+
+## Project
+
+- [Testing](testing.html)
+- [Repository layout](repository-layout.html)
+- [Engineering project contract](project-board.html)
+- [Contributing](https://github.com/amandykovxd/anticheat/blob/main/CONTRIBUTING.md)
+
+## Wiki
 
 - [System architecture](wiki/Architecture.html)
 - [Integrator sequence](wiki/Integration.html)
-- [Indie quickstart: verified telemetry in your game in ~15 minutes](indie-quickstart.html)
-- [Game engine integration examples (Unity, Godot, Unreal, backend)](https://github.com/amandykovxd/anticheat/tree/main/integrations)
 - [Kernel driver development](wiki/Kernel-Driver-Development.html)
 - [Event pipeline](wiki/Event-Pipeline.html)
 - [Security operations](wiki/Security-Operations.html)
 - [Contribution workflow](wiki/Contribution-Workflow.html)
-- [Driver ABI and lifecycle](driver-integration.html)
-- [Authenticated transport and remote anchoring](transport-integration.html)
-- [Audit-only correlation service](correlation-integration.html)
-- [Event schema](event-schema.html)
-- [Adversarial analysis](adversarial-analysis.html)
-- [DragonBurn defensive analysis](dragonburn-threat-analysis.html)
-- [Public CS2 cheat defensive analysis](public-cs2-cheat-analysis.html)
-- [Engineering project contract](project-board.html)
 
 ## Posts
 
