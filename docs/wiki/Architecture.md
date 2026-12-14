@@ -76,5 +76,5 @@ architecture raises attacker cost but does not claim local authority against a
 same-ring adversary.
 
 See the repository
-[security model](https://github.com/amandykovxd/anticheat/blob/main/SECURITY.md)
+[security model](https://github.com/amandykovxd/anticheat/blob/main/docs/security-model.md)
 for the complete trust boundary.
