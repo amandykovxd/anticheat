@@ -900,3 +900,829 @@ AcPeStatus ac_pe_export_functions(
     *count_out = count;
     return AC_PE_OK;
 }
+
+/* ------------------------------------------------------------------------
+ * Runtime metadata: load configuration, TLS and exception directories.
+ * ------------------------------------------------------------------------ */
+
+/* Field offsets of IMAGE_LOAD_CONFIG_DIRECTORY32/64 (winnt.h). A field is
+   used only when the structure's own Size covers it. */
+typedef struct AcPeLoadConfigLayout {
+    uint32_t pointer_size;
+    uint32_t security_cookie;
+    uint32_t se_handler_table;
+    uint32_t se_handler_count;
+    uint32_t guard_check;
+    uint32_t guard_dispatch;
+    uint32_t guard_function_table;
+    uint32_t guard_function_count;
+    uint32_t guard_flags;
+    uint32_t guard_iat_table;
+    uint32_t guard_iat_count;
+    uint32_t guard_longjump_table;
+    uint32_t guard_longjump_count;
+    uint32_t dynamic_reloc_table;
+    uint32_t rf_failure;
+    uint32_t dynamic_reloc_offset;
+    uint32_t dynamic_reloc_section;
+    uint32_t rf_verify_stack;
+    uint32_t hotpatch_table_offset;
+    uint32_t guard_ehcont_table;
+    uint32_t guard_ehcont_count;
+    uint32_t xfg_check;
+    uint32_t xfg_dispatch;
+    uint32_t xfg_table_dispatch;
+    uint32_t guard_memcpy;
+} AcPeLoadConfigLayout;
+
+static const AcPeLoadConfigLayout g_ac_pe_load_config_32 = {
+    4u, 60u, 64u, 68u, 72u, 76u, 80u, 84u, 88u, 104u, 108u, 112u, 116u,
+    120u, 132u, 136u, 140u, 144u, 148u, 164u, 168u, 172u, 176u, 180u, 188u
+};
+
+static const AcPeLoadConfigLayout g_ac_pe_load_config_64 = {
+    8u, 88u, 96u, 104u, 112u, 120u, 128u, 136u, 144u, 160u, 168u, 176u, 184u,
+    192u, 216u, 224u, 228u, 232u, 240u, 264u, 272u, 280u, 288u, 296u, 312u
+};
+
+#define AC_PE_GUARD_TABLE_STRIDE_SHIFT 28u
+#define AC_PE_TLS_DIRECTORY_SIZE_32 24u
+#define AC_PE_TLS_DIRECTORY_SIZE_64 40u
+
+const char *ac_pe_table_name(AcPeTableKind kind)
+{
+    switch (kind) {
+        case AC_PE_TABLE_EXCEPTION: return "exception_directory";
+        case AC_PE_TABLE_SAFESEH: return "safeseh_handlers";
+        case AC_PE_TABLE_CFG_FUNCTIONS: return "cfg_function_table";
+        case AC_PE_TABLE_CFG_IAT_ENTRIES: return "cfg_iat_entry_table";
+        case AC_PE_TABLE_CFG_LONGJUMP: return "cfg_longjump_table";
+        case AC_PE_TABLE_EH_CONTINUATION: return "eh_continuation_table";
+        case AC_PE_TABLE_TLS_CALLBACKS: return "tls_callbacks";
+        case AC_PE_TABLE_NONE:
+        default: return "none";
+    }
+}
+
+const char *ac_pe_slot_name(AcPeSlotKind kind)
+{
+    switch (kind) {
+        case AC_PE_SLOT_SECURITY_COOKIE: return "security_cookie";
+        case AC_PE_SLOT_TLS_INDEX: return "tls_index";
+        case AC_PE_SLOT_GUARD_CHECK: return "guard_check_icall";
+        case AC_PE_SLOT_GUARD_DISPATCH: return "guard_dispatch_icall";
+        case AC_PE_SLOT_XFG_CHECK: return "guard_xfg_check_icall";
+        case AC_PE_SLOT_XFG_DISPATCH: return "guard_xfg_dispatch_icall";
+        case AC_PE_SLOT_XFG_TABLE_DISPATCH: return "guard_xfg_table_dispatch_icall";
+        case AC_PE_SLOT_GUARD_MEMCPY: return "guard_memcpy";
+        case AC_PE_SLOT_RF_FAILURE: return "guard_rf_failure_routine";
+        case AC_PE_SLOT_RF_VERIFY_STACK: return "guard_rf_verify_stack_pointer";
+        case AC_PE_SLOT_NONE:
+        default: return "none";
+    }
+}
+
+/* Translates a header virtual address to an RVA inside SizeOfImage. */
+static bool ac_pe_va_to_rva(const AcPeImage *image, uint64_t va, uint32_t *rva_out)
+{
+    uint64_t rva;
+
+    if (va < image->image_base) {
+        return false;
+    }
+    rva = va - image->image_base;
+    if (rva >= image->size_of_image) {
+        return false;
+    }
+    *rva_out = (uint32_t)rva;
+    return true;
+}
+
+static bool ac_pe_rva_is_executable(const AcPeImage *image, uint32_t rva)
+{
+    return ac_pe_section_is_executable(ac_pe_find_section_by_rva(image, rva));
+}
+
+/* Reads a little-endian value of `width` bytes (4 or 8) at a file offset. */
+static bool ac_pe_uint_at(
+    const AcPeImage *image,
+    uint64_t offset,
+    uint32_t width,
+    uint64_t *value_out)
+{
+    if (width == 8u) {
+        return ac_pe_u64_at(image->data, image->size, offset, value_out);
+    }
+    if (width == 4u) {
+        uint32_t value = 0;
+
+        if (!ac_pe_u32_at(image->data, image->size, offset, &value)) {
+            return false;
+        }
+        *value_out = value;
+        return true;
+    }
+    if (width == 2u) {
+        uint16_t value = 0;
+
+        if (!ac_pe_u16_at(image->data, image->size, offset, &value)) {
+            return false;
+        }
+        *value_out = value;
+        return true;
+    }
+    return false;
+}
+
+static bool ac_pe_add_table(
+    AcPeRuntimeMetadata *metadata,
+    AcPeTableKind kind,
+    uint32_t rva,
+    uint32_t size,
+    uint32_t entry_size,
+    uint32_t entry_count)
+{
+    AcPeControlTable *table;
+
+    if (metadata->table_count >= AC_PE_MAX_CONTROL_TABLES || size == 0) {
+        return false;
+    }
+    table = &metadata->tables[metadata->table_count++];
+    memset(table, 0, sizeof(*table));
+    table->kind = kind;
+    table->rva = rva;
+    table->size = size;
+    table->entry_size = entry_size;
+    table->entry_count = entry_count;
+    return true;
+}
+
+static void ac_pe_add_slot(
+    AcPeRuntimeMetadata *metadata,
+    AcPeSlotKind kind,
+    uint32_t rva,
+    uint32_t width,
+    bool function_pointer)
+{
+    AcPeLoaderSlot *slot;
+
+    if (metadata->slot_count >= AC_PE_MAX_LOADER_SLOTS) {
+        return;
+    }
+    slot = &metadata->slots[metadata->slot_count++];
+    slot->kind = kind;
+    slot->rva = rva;
+    slot->width = width;
+    slot->function_pointer = function_pointer;
+}
+
+/* Checks every entry of an RVA-keyed table (first four bytes of each entry)
+   against the section table. Unreadable entries are zero in memory, and zero
+   is never a valid target, so they count as invalid. */
+static void ac_pe_validate_rva_table(const AcPeImage *image, AcPeControlTable *table)
+{
+    uint32_t index;
+    const uint32_t limit = table->entry_count < AC_PE_MAX_VALIDATED_ENTRIES
+        ? table->entry_count
+        : AC_PE_MAX_VALIDATED_ENTRIES;
+
+    for (index = 0; index < limit; ++index) {
+        const uint64_t entry_rva =
+            (uint64_t)table->rva + (uint64_t)index * table->entry_size;
+        uint32_t target = 0;
+
+        if (entry_rva > 0xffffffffull ||
+            !ac_pe_read_u32_rva(image, (uint32_t)entry_rva, &target) ||
+            !ac_pe_rva_is_executable(image, target)) {
+            ++table->invalid_entries;
+        }
+        ++table->validated_entries;
+    }
+}
+
+/* RUNTIME_FUNCTION entries: BeginAddress, EndAddress, UnwindData (x64), or
+   BeginAddress and packed/unwind data (ARM64). */
+static void ac_pe_validate_exception_table(
+    const AcPeImage *image,
+    AcPeControlTable *table)
+{
+    uint32_t index;
+    const uint32_t limit = table->entry_count < AC_PE_MAX_VALIDATED_ENTRIES
+        ? table->entry_count
+        : AC_PE_MAX_VALIDATED_ENTRIES;
+
+    for (index = 0; index < limit; ++index) {
+        const uint32_t entry_rva = table->rva + index * table->entry_size;
+        uint32_t begin = 0;
+        uint32_t end = 0;
+        const AcPeSection *section;
+        bool valid;
+
+        valid = ac_pe_read_u32_rva(image, entry_rva, &begin);
+        section = valid ? ac_pe_find_section_by_rva(image, begin) : NULL;
+        valid = valid && ac_pe_section_is_executable(section);
+        if (valid && table->entry_size == 12u) {
+            valid = ac_pe_read_u32_rva(image, entry_rva + 4u, &end) &&
+                    end > begin &&
+                    (uint64_t)end <=
+                        (uint64_t)section->virtual_address + section->virtual_size;
+        }
+        if (!valid) {
+            ++table->invalid_entries;
+        }
+        ++table->validated_entries;
+    }
+}
+
+/* Adds a guard table given as (VA, count) header fields. Absent when either
+   is zero; malformed when it does not fit inside SizeOfImage. */
+static bool ac_pe_add_guard_table(
+    const AcPeImage *image,
+    AcPeRuntimeMetadata *metadata,
+    AcPeTableKind kind,
+    uint64_t va,
+    uint64_t count,
+    uint32_t entry_size)
+{
+    uint32_t rva = 0;
+    uint64_t size;
+
+    if (va == 0 || count == 0) {
+        return true;
+    }
+    if (!ac_pe_va_to_rva(image, va, &rva) ||
+        count > image->size_of_image / entry_size) {
+        return false;
+    }
+    size = count * (uint64_t)entry_size;
+    if ((uint64_t)rva + size > image->size_of_image) {
+        return false;
+    }
+    if (ac_pe_add_table(metadata, kind, rva, (uint32_t)size, entry_size, (uint32_t)count)) {
+        ac_pe_validate_rva_table(image, &metadata->tables[metadata->table_count - 1u]);
+    }
+    return true;
+}
+
+typedef struct AcPeSlotField {
+    uint32_t field;
+    AcPeSlotKind kind;
+    bool function_pointer;
+} AcPeSlotField;
+
+static void ac_pe_slot_field(
+    AcPeSlotField *entry,
+    uint32_t field,
+    AcPeSlotKind kind,
+    bool function_pointer)
+{
+    entry->field = field;
+    entry->kind = kind;
+    entry->function_pointer = function_pointer;
+}
+
+static AcPeStatus ac_pe_parse_load_config(
+    const AcPeImage *image,
+    AcPeRuntimeMetadata *metadata)
+{
+    const AcPeDirectory *directory = &image->directories[AC_PE_DIRECTORY_LOAD_CONFIG];
+    const AcPeLoadConfigLayout *layout = image->is_64bit
+        ? &g_ac_pe_load_config_64
+        : &g_ac_pe_load_config_32;
+    const uint32_t pointer_size = layout->pointer_size;
+    uint32_t offset = 0;
+    uint32_t declared = 0;
+    uint64_t readable;
+    uint64_t value = 0;
+    uint64_t count = 0;
+    uint32_t stride;
+    bool ok = true;
+    AcPeSlotField slots[9];
+    size_t slot_index;
+
+    if (directory->rva == 0 || directory->size == 0) {
+        return AC_PE_OK;
+    }
+    metadata->load_config_present = true;
+
+    if (!ac_pe_rva_to_offset(image, directory->rva, &offset) ||
+        !ac_pe_u32_at(image->data, image->size, offset, &declared)) {
+        return AC_PE_ERR_TRUNCATED;
+    }
+    if (declared < 8u) {
+        return AC_PE_ERR_MALFORMED;
+    }
+    metadata->load_config_size = declared;
+
+    ac_pe_slot_field(&slots[0], layout->security_cookie, AC_PE_SLOT_SECURITY_COOKIE, false);
+    ac_pe_slot_field(&slots[1], layout->guard_check, AC_PE_SLOT_GUARD_CHECK, true);
+    ac_pe_slot_field(&slots[2], layout->guard_dispatch, AC_PE_SLOT_GUARD_DISPATCH, true);
+    ac_pe_slot_field(&slots[3], layout->rf_failure, AC_PE_SLOT_RF_FAILURE, true);
+    ac_pe_slot_field(&slots[4], layout->rf_verify_stack, AC_PE_SLOT_RF_VERIFY_STACK, true);
+    ac_pe_slot_field(&slots[5], layout->xfg_check, AC_PE_SLOT_XFG_CHECK, true);
+    ac_pe_slot_field(&slots[6], layout->xfg_dispatch, AC_PE_SLOT_XFG_DISPATCH, true);
+    ac_pe_slot_field(
+        &slots[7], layout->xfg_table_dispatch, AC_PE_SLOT_XFG_TABLE_DISPATCH, true);
+    ac_pe_slot_field(&slots[8], layout->guard_memcpy, AC_PE_SLOT_GUARD_MEMCPY, true);
+
+    /* Only fields that the structure declares and the file holds are read. */
+    readable = image->size - offset;
+    if (readable > declared) {
+        readable = declared;
+    }
+
+#define AC_PE_HAS_FIELD(field_offset, width) \
+    ((uint64_t)(field_offset) + (width) <= readable)
+#define AC_PE_READ_FIELD(field_offset, width, out) \
+    (AC_PE_HAS_FIELD(field_offset, width) && \
+     ac_pe_uint_at(image, (uint64_t)offset + (field_offset), (width), (out)))
+
+    if (AC_PE_READ_FIELD(layout->guard_flags, 4u, &value)) {
+        metadata->guard_flags = (uint32_t)value;
+    }
+    stride = 4u + ((metadata->guard_flags >> AC_PE_GUARD_TABLE_STRIDE_SHIFT) & 0x0fu);
+
+    for (slot_index = 0; slot_index < sizeof(slots) / sizeof(slots[0]); ++slot_index) {
+        uint32_t rva = 0;
+
+        value = 0;
+        if (!AC_PE_READ_FIELD(slots[slot_index].field, pointer_size, &value) || value == 0) {
+            continue;
+        }
+        if (!ac_pe_va_to_rva(image, value, &rva) ||
+            (uint64_t)rva + pointer_size > image->size_of_image) {
+            ok = false;
+            continue;
+        }
+        ac_pe_add_slot(
+            metadata,
+            slots[slot_index].kind,
+            rva,
+            pointer_size,
+            slots[slot_index].function_pointer);
+    }
+
+    /* SafeSEH exists only for 32-bit x86 images: an array of handler RVAs. */
+    if (!image->is_64bit &&
+        AC_PE_READ_FIELD(layout->se_handler_table, pointer_size, &value) &&
+        AC_PE_READ_FIELD(layout->se_handler_count, pointer_size, &count)) {
+        ok = ac_pe_add_guard_table(
+                 image, metadata, AC_PE_TABLE_SAFESEH, value, count, 4u) && ok;
+    }
+
+    value = 0;
+    count = 0;
+    if (AC_PE_READ_FIELD(layout->guard_function_table, pointer_size, &value) &&
+        AC_PE_READ_FIELD(layout->guard_function_count, pointer_size, &count)) {
+        ok = ac_pe_add_guard_table(
+                 image, metadata, AC_PE_TABLE_CFG_FUNCTIONS, value, count, stride) && ok;
+    }
+    value = 0;
+    count = 0;
+    if (AC_PE_READ_FIELD(layout->guard_iat_table, pointer_size, &value) &&
+        AC_PE_READ_FIELD(layout->guard_iat_count, pointer_size, &count)) {
+        /* Entries name IAT slots, which live in data sections: hash the
+           table but do not expect executable targets. */
+        uint32_t rva = 0;
+
+        if (value != 0 && count != 0) {
+            if (!ac_pe_va_to_rva(image, value, &rva) ||
+                count > image->size_of_image / stride ||
+                (uint64_t)rva + count * (uint64_t)stride > image->size_of_image) {
+                ok = false;
+            } else {
+                (void)ac_pe_add_table(
+                    metadata,
+                    AC_PE_TABLE_CFG_IAT_ENTRIES,
+                    rva,
+                    (uint32_t)(count * stride),
+                    stride,
+                    (uint32_t)count);
+            }
+        }
+    }
+    value = 0;
+    count = 0;
+    if (AC_PE_READ_FIELD(layout->guard_longjump_table, pointer_size, &value) &&
+        AC_PE_READ_FIELD(layout->guard_longjump_count, pointer_size, &count)) {
+        ok = ac_pe_add_guard_table(
+                 image, metadata, AC_PE_TABLE_CFG_LONGJUMP, value, count, stride) && ok;
+    }
+    value = 0;
+    count = 0;
+    if (AC_PE_READ_FIELD(layout->guard_ehcont_table, pointer_size, &value) &&
+        AC_PE_READ_FIELD(layout->guard_ehcont_count, pointer_size, &count)) {
+        ok = ac_pe_add_guard_table(
+                 image, metadata, AC_PE_TABLE_EH_CONTINUATION, value, count, stride) && ok;
+    }
+
+    value = 0;
+    if (AC_PE_READ_FIELD(layout->dynamic_reloc_table, pointer_size, &value) && value != 0) {
+        metadata->dynamic_value_relocations = true;
+    }
+    value = 0;
+    count = 0;
+    if (AC_PE_READ_FIELD(layout->dynamic_reloc_offset, 4u, &value) &&
+        AC_PE_READ_FIELD(layout->dynamic_reloc_section, 2u, &count) &&
+        value != 0 && count != 0) {
+        metadata->dynamic_value_relocations = true;
+    }
+    value = 0;
+    if (AC_PE_READ_FIELD(layout->hotpatch_table_offset, 4u, &value) && value != 0) {
+        metadata->hotpatch_table = true;
+    }
+
+#undef AC_PE_READ_FIELD
+#undef AC_PE_HAS_FIELD
+
+    return ok ? AC_PE_OK : AC_PE_ERR_MALFORMED;
+}
+
+static AcPeStatus ac_pe_parse_tls(const AcPeImage *image, AcPeRuntimeMetadata *metadata)
+{
+    const AcPeDirectory *directory = &image->directories[AC_PE_DIRECTORY_TLS];
+    const uint32_t pointer_size = image->is_64bit ? 8u : 4u;
+    const uint32_t needed = image->is_64bit
+        ? AC_PE_TLS_DIRECTORY_SIZE_64
+        : AC_PE_TLS_DIRECTORY_SIZE_32;
+    uint32_t offset = 0;
+    uint64_t index_va = 0;
+    uint64_t callbacks_va = 0;
+    uint32_t callbacks_rva = 0;
+    uint32_t index_rva = 0;
+    uint32_t count;
+    uint32_t invalid = 0;
+    bool terminated = false;
+
+    if (directory->rva == 0 || directory->size == 0) {
+        return AC_PE_OK;
+    }
+    metadata->tls_present = true;
+
+    if (!ac_pe_rva_to_offset(image, directory->rva, &offset) ||
+        !ac_pe_readable(image, offset, needed)) {
+        return AC_PE_ERR_TRUNCATED;
+    }
+    if (!ac_pe_uint_at(image, (uint64_t)offset + 2u * pointer_size, pointer_size, &index_va) ||
+        !ac_pe_uint_at(image, (uint64_t)offset + 3u * pointer_size, pointer_size, &callbacks_va)) {
+        return AC_PE_ERR_TRUNCATED;
+    }
+
+    if (index_va != 0) {
+        if (!ac_pe_va_to_rva(image, index_va, &index_rva) ||
+            (uint64_t)index_rva + 4u > image->size_of_image) {
+            return AC_PE_ERR_MALFORMED;
+        }
+    }
+    if (callbacks_va != 0 && !ac_pe_va_to_rva(image, callbacks_va, &callbacks_rva)) {
+        return AC_PE_ERR_MALFORMED;
+    }
+
+    if (index_va != 0) {
+        ac_pe_add_slot(metadata, AC_PE_SLOT_TLS_INDEX, index_rva, 4u, false);
+    }
+    if (callbacks_va == 0) {
+        return AC_PE_OK;
+    }
+
+    /* The array ends at the first null pointer. Bytes past the file-backed
+       part of a section are zero in memory, which also terminates it. */
+    for (count = 0; count < AC_PE_MAX_TLS_CALLBACKS; ++count) {
+        const uint64_t slot_rva = (uint64_t)callbacks_rva + (uint64_t)count * pointer_size;
+        uint32_t slot_offset = 0;
+        uint64_t callback = 0;
+        uint32_t callback_rva = 0;
+
+        if (slot_rva + pointer_size > image->size_of_image) {
+            return AC_PE_ERR_MALFORMED;
+        }
+        if (!ac_pe_rva_to_offset(image, (uint32_t)slot_rva, &slot_offset) ||
+            !ac_pe_uint_at(image, slot_offset, pointer_size, &callback) ||
+            callback == 0) {
+            terminated = true;
+            break;
+        }
+        if (!ac_pe_va_to_rva(image, callback, &callback_rva) ||
+            !ac_pe_rva_is_executable(image, callback_rva)) {
+            ++invalid;
+        }
+    }
+    if (!terminated) {
+        return AC_PE_ERR_MALFORMED;
+    }
+
+    if (ac_pe_add_table(
+            metadata,
+            AC_PE_TABLE_TLS_CALLBACKS,
+            callbacks_rva,
+            (count + 1u) * pointer_size,
+            pointer_size,
+            count)) {
+        metadata->tables[metadata->table_count - 1u].validated_entries = count;
+        metadata->tables[metadata->table_count - 1u].invalid_entries = invalid;
+    }
+    return AC_PE_OK;
+}
+
+static AcPeStatus ac_pe_parse_exception(const AcPeImage *image, AcPeRuntimeMetadata *metadata)
+{
+    const AcPeDirectory *directory = &image->directories[AC_PE_DIRECTORY_EXCEPTION];
+    uint32_t entry_size;
+
+    if (directory->rva == 0 || directory->size == 0) {
+        return AC_PE_OK;
+    }
+    metadata->exception_present = true;
+
+    if (directory->rva >= image->size_of_image ||
+        directory->size > image->size_of_image - directory->rva) {
+        return AC_PE_ERR_MALFORMED;
+    }
+
+    switch (image->machine) {
+        case AC_PE_MACHINE_AMD64: entry_size = 12u; break;
+        case AC_PE_MACHINE_ARM64: entry_size = 8u; break;
+        default: entry_size = 0; break;
+    }
+
+    if (!ac_pe_add_table(
+            metadata,
+            AC_PE_TABLE_EXCEPTION,
+            directory->rva,
+            directory->size,
+            entry_size,
+            entry_size == 0 ? 0 : directory->size / entry_size)) {
+        return AC_PE_OK;
+    }
+    if (entry_size != 0) {
+        ac_pe_validate_exception_table(image, &metadata->tables[metadata->table_count - 1u]);
+    }
+    return AC_PE_OK;
+}
+
+/* A malformed directory must not leave a partial set of tables or slots. */
+static void ac_pe_rollback_metadata(
+    AcPeRuntimeMetadata *metadata,
+    uint32_t table_count,
+    uint32_t slot_count)
+{
+    metadata->table_count = table_count;
+    metadata->slot_count = slot_count;
+}
+
+AcPeStatus ac_pe_parse_runtime_metadata(
+    const AcPeImage *image,
+    AcPeRuntimeMetadata *metadata)
+{
+    uint32_t tables;
+    uint32_t slots;
+
+    if (image == NULL || metadata == NULL) {
+        return AC_PE_ERR_MALFORMED;
+    }
+    memset(metadata, 0, sizeof(*metadata));
+    if (image->data == NULL || image->size_of_image == 0) {
+        return AC_PE_OK;
+    }
+
+    tables = metadata->table_count;
+    slots = metadata->slot_count;
+    metadata->exception_status = ac_pe_parse_exception(image, metadata);
+    if (metadata->exception_status != AC_PE_OK) {
+        ac_pe_rollback_metadata(metadata, tables, slots);
+    }
+
+    tables = metadata->table_count;
+    slots = metadata->slot_count;
+    metadata->load_config_status = ac_pe_parse_load_config(image, metadata);
+    if (metadata->load_config_status != AC_PE_OK) {
+        ac_pe_rollback_metadata(metadata, tables, slots);
+        metadata->dynamic_value_relocations = false;
+        metadata->hotpatch_table = false;
+    }
+
+    tables = metadata->table_count;
+    slots = metadata->slot_count;
+    metadata->tls_status = ac_pe_parse_tls(image, metadata);
+    if (metadata->tls_status != AC_PE_OK) {
+        ac_pe_rollback_metadata(metadata, tables, slots);
+    }
+    return AC_PE_OK;
+}
+
+AcPeStatus ac_pe_mask_loader_slots(
+    const AcPeRuntimeMetadata *metadata,
+    AcPeMask *mask)
+{
+    uint32_t index;
+
+    if (metadata == NULL || mask == NULL) {
+        return AC_PE_ERR_MALFORMED;
+    }
+    for (index = 0; index < metadata->slot_count && index < AC_PE_MAX_LOADER_SLOTS; ++index) {
+        if (!ac_pe_mask_add(mask, metadata->slots[index].rva, metadata->slots[index].width)) {
+            return AC_PE_ERR_NO_MEMORY;
+        }
+    }
+    return AC_PE_OK;
+}
+
+/* Lowest section start strictly above `rva`, or SizeOfImage. */
+static uint64_t ac_pe_next_section_start(const AcPeImage *image, uint32_t rva)
+{
+    uint64_t next = image->size_of_image;
+    uint16_t index;
+
+    for (index = 0; index < image->section_count; ++index) {
+        const uint32_t start = image->sections[index].virtual_address;
+
+        if (start > rva && start < next) {
+            next = start;
+        }
+    }
+    return next;
+}
+
+AcPeStatus ac_pe_materialize_range(
+    const AcPeImage *image,
+    uint32_t rva,
+    uint32_t size,
+    int64_t delta,
+    uint8_t *output,
+    AcPeMask *mask)
+{
+    AcPeSection window;
+    uint32_t position = 0;
+
+    if (image == NULL || output == NULL || mask == NULL || size == 0 ||
+        (uint64_t)rva + size > image->size_of_image) {
+        return AC_PE_ERR_MALFORMED;
+    }
+
+    memset(output, 0, size);
+
+    while (position < size) {
+        const uint32_t current = rva + position;
+        const uint32_t remaining = size - position;
+        const AcPeSection *section = ac_pe_find_section_by_rva(image, current);
+        uint64_t chunk;
+        uint64_t backed = 0;
+        uint64_t source = 0;
+
+        if (section != NULL) {
+            const uint32_t inside = current - section->virtual_address;
+
+            chunk = section->virtual_size - inside;
+            if (inside < section->raw_size) {
+                backed = section->raw_size - inside;
+                source = (uint64_t)section->raw_offset + inside;
+            }
+        } else {
+            chunk = ac_pe_next_section_start(image, current) - current;
+            if (current < image->size_of_headers && current < image->size) {
+                /* Headers are mapped from the start of the file. */
+                backed = (uint64_t)image->size_of_headers - current;
+                if (backed > image->size - current) {
+                    backed = image->size - current;
+                }
+                source = current;
+            }
+        }
+
+        if (chunk == 0) {
+            chunk = 1;
+        }
+        if (chunk > remaining) {
+            chunk = remaining;
+        }
+        if (backed > chunk) {
+            backed = chunk;
+        }
+
+        if (backed != 0) {
+            if (!ac_pe_readable(image, source, backed)) {
+                return AC_PE_ERR_TRUNCATED;
+            }
+            memcpy(output + position, image->data + source, (size_t)backed);
+        }
+        if (backed < chunk &&
+            !ac_pe_mask_add(mask, current + (uint32_t)backed, (uint32_t)(chunk - backed))) {
+            return AC_PE_ERR_NO_MEMORY;
+        }
+        position += (uint32_t)chunk;
+    }
+
+    memset(&window, 0, sizeof(window));
+    window.virtual_address = rva;
+    window.virtual_size = size;
+    window.raw_size = size;
+    return ac_pe_apply_relocations(image, &window, output, delta, mask);
+}
+
+bool ac_pe_find_difference(
+    const uint8_t *expected,
+    const uint8_t *observed,
+    uint32_t length,
+    uint32_t *first_out,
+    uint32_t *last_out)
+{
+    uint32_t first;
+    uint32_t last;
+
+    if (expected == NULL || observed == NULL || length == 0) {
+        return false;
+    }
+    for (first = 0; first < length && expected[first] == observed[first]; ++first) {
+    }
+    if (first == length) {
+        return false;
+    }
+    for (last = length - 1u; last > first && expected[last] == observed[last]; --last) {
+    }
+    if (first_out != NULL) {
+        *first_out = first;
+    }
+    if (last_out != NULL) {
+        *last_out = last;
+    }
+    return true;
+}
+
+bool ac_pe_match_hotpatch(
+    const uint8_t *expected,
+    const uint8_t *observed,
+    uint32_t length,
+    uint32_t window_rva,
+    AcPeHotpatch *patch_out)
+{
+    uint32_t first = 0;
+    uint32_t last = 0;
+    uint32_t entry;
+
+    if (expected == NULL || observed == NULL || patch_out == NULL ||
+        length < AC_PE_HOTPATCH_WINDOW ||
+        !ac_pe_find_difference(expected, observed, length, &first, &last)) {
+        return false;
+    }
+    if (last - first >= AC_PE_HOTPATCH_WINDOW) {
+        return false;
+    }
+
+    for (entry = AC_PE_HOTPATCH_PADDING;
+         entry + AC_PE_HOTPATCH_ENTRY <= length;
+         ++entry) {
+        const uint32_t padding = entry - AC_PE_HOTPATCH_PADDING;
+        const uint8_t fill = expected[padding];
+        uint32_t index;
+        bool uniform = true;
+
+        if (first < padding || last >= entry + AC_PE_HOTPATCH_ENTRY) {
+            continue;
+        }
+        if (observed[padding] != 0xe9u ||
+            observed[entry] != 0xebu || observed[entry + 1u] != 0xf9u) {
+            continue;
+        }
+        if (expected[entry] == 0xebu && expected[entry + 1u] == 0xf9u) {
+            continue;
+        }
+        if (fill != 0xccu && fill != 0x90u) {
+            continue;
+        }
+        for (index = padding; index < entry; ++index) {
+            if (expected[index] != fill) {
+                uniform = false;
+                break;
+            }
+        }
+        if (!uniform || (uint64_t)window_rva + entry > 0xffffffffull) {
+            continue;
+        }
+
+        patch_out->entry_rva = window_rva + entry;
+        patch_out->padding_rva = window_rva + padding;
+        patch_out->padding_byte = fill;
+        patch_out->displacement = (int32_t)(
+            (uint32_t)observed[padding + 1u] |
+            ((uint32_t)observed[padding + 2u] << 8) |
+            ((uint32_t)observed[padding + 3u] << 16) |
+            ((uint32_t)observed[padding + 4u] << 24));
+        return true;
+    }
+    return false;
+}
+
+uint64_t ac_pe_hotpatch_target(
+    const AcPeHotpatch *patch,
+    uint64_t module_base,
+    bool is_64bit)
+{
+    uint64_t target;
+
+    if (patch == NULL) {
+        return 0;
+    }
+    /* The jump sits in the padding and ends at the entry point. */
+    target = module_base + patch->entry_rva + (uint64_t)(int64_t)patch->displacement;
+    return is_64bit ? target : (target & 0xffffffffull);
+}

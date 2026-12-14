@@ -237,6 +237,6 @@ jobs:
               --draft \
               --verify-tag \
               --title "$TAG" \
-              --notes "Built, signed and attested by the release workflow. See the \"Verifying releases\" section of SECURITY.md." \
+              --notes "Built, signed and attested by the release workflow. See https://github.com/amandykovxd/anticheat/blob/main/docs/verifying-releases.md" \
               "${files[@]}"
           fi

@@ -31,9 +31,7 @@ def main() -> int:
             raise RuntimeError(f"fixture failed to start: {fixture.stderr.read()}")
         identity = json.loads(identity_line)
 
-        with tempfile.TemporaryDirectory(
-            prefix="anticheat-linux-fixture-"
-        ) as directory:
+        with tempfile.TemporaryDirectory(prefix="anticheat-linux-fixture-") as directory:
             log_path = Path(directory) / "events.jsonl"
             result = subprocess.run(
                 [
@@ -68,13 +66,10 @@ def main() -> int:
         ]
         if not findings:
             raise RuntimeError("collector did not report the anonymous RX mapping")
-        summaries = [
-            event for event in events if event.get("event") == "scan_completed"
-        ]
-        if (
-            len(summaries) != 1
-            or summaries[0]["details"].get("suspicious_mappings", 0) < 1
-        ):
+        summaries = [event for event in events if event.get("event") == "scan_completed"]
+        if len(summaries) != 1 or summaries[0]["details"].get(
+            "suspicious_mappings", 0
+        ) < 1:
             raise RuntimeError("scan summary does not account for the fixture mapping")
     finally:
         fixture.terminate()

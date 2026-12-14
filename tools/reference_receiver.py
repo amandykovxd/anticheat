@@ -39,6 +39,7 @@ from transport_common import (
 )
 from correlation_rules import CorrelationEngine, CorrelationError
 
+
 MAX_REQUEST_BYTES = 8 * 1024 * 1024
 # An unauthenticated request body is drained only up to this size, so that the
 # client still reads the 401; anything larger closes the connection unread.
@@ -52,12 +53,22 @@ MAX_BATCH_RECORDS = 512
 SESSION_PATH = re.compile(r"^/v1/sessions/([0-9a-f]{32})$")
 BATCH_PATH = re.compile(r"^/v1/sessions/([0-9a-f]{32})/batches$")
 HEARTBEAT_PATH = re.compile(r"^/v1/sessions/([0-9a-f]{32})/heartbeat$")
-SESSION_DECISIONS_PATH = re.compile(r"^/v1/sessions/([0-9a-f]{32})/decisions$")
+SESSION_DECISIONS_PATH = re.compile(
+    r"^/v1/sessions/([0-9a-f]{32})/decisions$"
+)
 RULE_PATH = re.compile(r"^/v1/rules/([a-z][a-z0-9_.-]{2,63})$")
-RULE_PROMOTE_PATH = re.compile(r"^/v1/rules/([a-z][a-z0-9_.-]{2,63})/promote$")
-RULE_ROLLBACK_PATH = re.compile(r"^/v1/rules/([a-z][a-z0-9_.-]{2,63})/rollback$")
-DECISION_FEEDBACK_PATH = re.compile(r"^/v1/decisions/([0-9a-f]{64})/feedback$")
-SESSION_TERMINAL_PATH = re.compile(r"^/v1/sessions/([0-9a-f]{32})/terminal$")
+RULE_PROMOTE_PATH = re.compile(
+    r"^/v1/rules/([a-z][a-z0-9_.-]{2,63})/promote$"
+)
+RULE_ROLLBACK_PATH = re.compile(
+    r"^/v1/rules/([a-z][a-z0-9_.-]{2,63})/rollback$"
+)
+DECISION_FEEDBACK_PATH = re.compile(
+    r"^/v1/decisions/([0-9a-f]{64})/feedback$"
+)
+SESSION_TERMINAL_PATH = re.compile(
+    r"^/v1/sessions/([0-9a-f]{32})/terminal$"
+)
 ATTESTATION_CHALLENGE_PATH = "/v1/attestations/challenges"
 ATTESTATION_DOMAIN = b"ac-collector-attestation-v2"
 ATTESTATION_CHALLENGE_BYTES = 16
@@ -141,7 +152,8 @@ class ReceiverStore:
     def _initialize(self) -> None:
         with self._connect() as connection:
             connection.execute("PRAGMA journal_mode = WAL")
-            connection.executescript("""
+            connection.executescript(
+                """
                 CREATE TABLE IF NOT EXISTS sessions (
                     session_id TEXT PRIMARY KEY,
                     client_session_id TEXT NOT NULL UNIQUE,
@@ -201,7 +213,8 @@ class ReceiverStore:
                     created_at_ms INTEGER NOT NULL,
                     FOREIGN KEY (consumed_session_id) REFERENCES sessions(session_id)
                 );
-                """)
+                """
+            )
             columns = {
                 row["name"]
                 for row in connection.execute("PRAGMA table_info(sessions)").fetchall()
@@ -231,7 +244,8 @@ class ReceiverStore:
                     connection.execute(
                         f"ALTER TABLE sessions ADD COLUMN {column} {declaration}"
                     )
-            connection.execute("""
+            connection.execute(
+                """
                 CREATE TABLE IF NOT EXISTS session_transitions (
                     transition_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     session_id TEXT NOT NULL,
@@ -243,7 +257,8 @@ class ReceiverStore:
                     created_at_ms INTEGER NOT NULL,
                     FOREIGN KEY (session_id) REFERENCES sessions(session_id)
                 )
-                """)
+                """
+            )
             transition_columns = {
                 row["name"]
                 for row in connection.execute(
@@ -266,7 +281,8 @@ class ReceiverStore:
                     "ALTER TABLE attestation_challenges "
                     "ADD COLUMN reserved_session_id TEXT"
                 )
-            connection.execute("""
+            connection.execute(
+                """
                 CREATE TABLE IF NOT EXISTS manifest_ledger (
                     application TEXT PRIMARY KEY,
                     highest_sequence INTEGER NOT NULL,
@@ -275,8 +291,10 @@ class ReceiverStore:
                     session_id TEXT NOT NULL,
                     updated_at_ms INTEGER NOT NULL
                 )
-                """)
-            connection.execute("""
+                """
+            )
+            connection.execute(
+                """
                 CREATE TABLE IF NOT EXISTS manifest_versions (
                     application TEXT NOT NULL,
                     sequence INTEGER NOT NULL,
@@ -285,7 +303,8 @@ class ReceiverStore:
                     first_seen_at_ms INTEGER NOT NULL,
                     PRIMARY KEY (application, sequence)
                 )
-                """)
+                """
+            )
             CorrelationEngine.initialize(connection)
 
     def create_attestation_challenge(
@@ -418,18 +437,18 @@ class ReceiverStore:
                 "SELECT * FROM attestation_challenges WHERE challenge_id = ?",
                 (challenge_id,),
             ).fetchone()
-            if (
-                challenge is None
-                or challenge["collector_id"] != session["collector_id"]
-            ):
+            if challenge is None or challenge["collector_id"] != session["collector_id"]:
                 raise ReceiverError(
                     HTTPStatus.UNPROCESSABLE_ENTITY,
                     "collector_attestation_invalid",
                     "attestation challenge is unknown for this collector",
                 )
-            if challenge["reserved_session_id"] != session[
-                "session_id"
-            ] or not hmac.compare_digest(attested_session_id, session["session_id"]):
+            if (
+                challenge["reserved_session_id"] != session["session_id"]
+                or not hmac.compare_digest(
+                    attested_session_id, session["session_id"]
+                )
+            ):
                 raise ReceiverError(
                     HTTPStatus.CONFLICT,
                     "collector_attestation_wrong_session",
@@ -486,17 +505,17 @@ class ReceiverStore:
             connection.execute(
                 """
                 UPDATE attestation_challenges
-                    SET consumed_session_id = ?, validated_at_ms = ?
-                WHERE challenge_id = ?
+                   SET consumed_session_id = ?, validated_at_ms = ?
+                 WHERE challenge_id = ?
                 """,
                 (session["session_id"], now, challenge_id),
             )
             connection.execute(
                 """
                 UPDATE sessions
-                    SET attestation_verified = 1, attestation_challenge_id = ?,
-                        state = 'active', heartbeat_deadline_ms = ?
-                WHERE session_id = ?
+                   SET attestation_verified = 1, attestation_challenge_id = ?,
+                       state = 'active', heartbeat_deadline_ms = ?
+                 WHERE session_id = ?
                 """,
                 (
                     challenge_id,
@@ -595,8 +614,8 @@ class ReceiverStore:
                 reservation = connection.execute(
                     """
                     SELECT collector_id, expires_at_ms, consumed_session_id
-                    FROM attestation_challenges
-                    WHERE reserved_session_id = ?
+                      FROM attestation_challenges
+                     WHERE reserved_session_id = ?
                     """,
                     (requested_session_id,),
                 ).fetchone()
@@ -650,11 +669,9 @@ class ReceiverStore:
                     chain_algorithm,
                     chain_seed,
                     chain_seed,
-                    (
-                        "awaiting_attestation"
-                        if collector_id in self.trusted_collectors
-                        else "active"
-                    ),
+                    "awaiting_attestation"
+                    if collector_id in self.trusted_collectors
+                    else "active",
                     now + self.heartbeat_interval_ms * 2,
                     now,
                     now,
@@ -723,7 +740,7 @@ class ReceiverStore:
             version = connection.execute(
                 """
                 SELECT build_id FROM manifest_versions
-                WHERE application = ? AND sequence = ?
+                 WHERE application = ? AND sequence = ?
                 """,
                 (application, sequence),
             ).fetchone()
@@ -776,28 +793,23 @@ class ReceiverStore:
                         session_id = excluded.session_id,
                         updated_at_ms = excluded.updated_at_ms
                     """,
-                    (
-                        application,
-                        sequence,
-                        build_id,
-                        key_id,
-                        session["session_id"],
-                        now,
-                    ),
+                    (application, sequence, build_id, key_id, session["session_id"], now),
                 )
             connection.execute(
                 """
                 UPDATE sessions
-                    SET manifest_application = ?, manifest_sequence = ?,
-                        manifest_build_id = ?
-                WHERE session_id = ?
+                   SET manifest_application = ?, manifest_sequence = ?,
+                       manifest_build_id = ?
+                 WHERE session_id = ?
                 """,
                 (application, sequence, build_id, session["session_id"]),
             )
             session = ReceiverStore._load_session(connection, session["session_id"])
 
     @staticmethod
-    def _load_session(connection: sqlite3.Connection, session_id: str) -> sqlite3.Row:
+    def _load_session(
+        connection: sqlite3.Connection, session_id: str
+    ) -> sqlite3.Row:
         if SESSION_ID_RE.fullmatch(session_id) is None:
             raise ReceiverError(
                 HTTPStatus.NOT_FOUND, "session_not_found", "session does not exist"
@@ -825,7 +837,9 @@ class ReceiverStore:
             previous_chain = require_sha256(
                 request.get("previous_chain"), "previous_chain"
             )
-            claimed_chain_head = require_sha256(request.get("chain_head"), "chain_head")
+            claimed_chain_head = require_sha256(
+                request.get("chain_head"), "chain_head"
+            )
             records = request.get("records")
             if not isinstance(records, list) or not records:
                 raise ProtocolError("records must be a non-empty array")
@@ -921,7 +935,9 @@ class ReceiverStore:
             session = self._load_session(connection, session_id)
             self._validate_manifests(connection, session, verified, now)
             session = self._load_session(connection, session_id)
-            CorrelationEngine.retain_and_correlate(connection, session, verified, now)
+            CorrelationEngine.retain_and_correlate(
+                connection, session, verified, now
+            )
 
             connection.execute(
                 """
@@ -947,9 +963,9 @@ class ReceiverStore:
             connection.execute(
                 """
                 UPDATE sessions
-                    SET last_batch_seq = ?, last_event_seq = ?,
-                        chain_head = ?, updated_at_ms = ?
-                WHERE session_id = ?
+                   SET last_batch_seq = ?, last_event_seq = ?,
+                       chain_head = ?, updated_at_ms = ?
+                 WHERE session_id = ?
                 """,
                 (batch_seq, last_event_seq, claimed_chain_head, now, session_id),
             )
@@ -1008,7 +1024,7 @@ class ReceiverStore:
             duplicate = connection.execute(
                 """
                 SELECT request_sha256 FROM heartbeats
-                WHERE session_id = ? AND heartbeat_seq = ?
+                 WHERE session_id = ? AND heartbeat_seq = ?
                 """,
                 (session_id, heartbeat_seq),
             ).fetchone()
@@ -1069,9 +1085,9 @@ class ReceiverStore:
             connection.execute(
                 """
                 UPDATE sessions
-                    SET last_heartbeat_seq = ?, updated_at_ms = ?,
-                        state = 'active', heartbeat_deadline_ms = ?
-                WHERE session_id = ?
+                   SET last_heartbeat_seq = ?, updated_at_ms = ?,
+                       state = 'active', heartbeat_deadline_ms = ?
+                 WHERE session_id = ?
                 """,
                 (
                     heartbeat_seq,
@@ -1146,9 +1162,9 @@ class ReceiverStore:
         connection.execute(
             """
             UPDATE sessions
-                SET state = ?, state_reason = ?, terminal_at_ms = ?,
-                    restart_count = ?, terminal_details_json = ?, updated_at_ms = ?
-            WHERE session_id = ?
+               SET state = ?, state_reason = ?, terminal_at_ms = ?,
+                   restart_count = ?, terminal_details_json = ?, updated_at_ms = ?
+             WHERE session_id = ?
             """,
             (
                 state,
@@ -1236,7 +1252,9 @@ class ReceiverStore:
                 ):
                     raise ProtocolError("process identity role is invalid")
                 normalized_processes[role] = {
-                    "pid": require_integer(identity.get("pid"), "pid", 1, 0xFFFFFFFF),
+                    "pid": require_integer(
+                        identity.get("pid"), "pid", 1, 0xFFFFFFFF
+                    ),
                     "creation_time_ms": require_integer(
                         identity.get("creation_time_ms"),
                         "creation_time_ms",
@@ -1247,9 +1265,9 @@ class ReceiverStore:
                         identity.get("observed_sha256"), "observed_sha256"
                     ),
                 }
-            details_json = canonical_json({"processes": normalized_processes}).decode(
-                "utf-8"
-            )
+            details_json = canonical_json(
+                {"processes": normalized_processes}
+            ).decode("utf-8")
         except ProtocolError as error:
             raise ReceiverError(
                 HTTPStatus.BAD_REQUEST, "request_invalid", str(error)
@@ -1296,10 +1314,14 @@ class ReceiverStore:
             connection.execute("BEGIN IMMEDIATE")
             return CorrelationEngine.rollback_rule(connection, rule_id, version)
 
-    def record_decision_feedback(self, decision_id: str, false_positive: bool) -> None:
+    def record_decision_feedback(
+        self, decision_id: str, false_positive: bool
+    ) -> None:
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            CorrelationEngine.record_feedback(connection, decision_id, false_positive)
+            CorrelationEngine.record_feedback(
+                connection, decision_id, false_positive
+            )
 
     def rule_status(self, rule_id: str) -> dict[str, Any]:
         with self._connect() as connection:
@@ -1327,14 +1349,14 @@ class ReceiverHttpServer(ThreadingHTTPServer):
     """Threaded receiver that bounds what any one client can hold.
 
     - TLS handshakes run in the connection's worker thread with a timeout,
-    never inside accept(), so a client that stalls its handshake cannot
-    stop the server from accepting other connections.
+      never inside accept(), so a client that stalls its handshake cannot
+      stop the server from accepting other connections.
     - Every socket operation has a timeout, every request body has an overall
-    deadline, and every connection has a maximum lifetime.
+      deadline, and every connection has a maximum lifetime.
     - At most ``max_connections`` connections are served at once. Further
-    connections are closed on the accept thread without blocking it.
+      connections are closed on the accept thread without blocking it.
     - Endpoint telemetry routes and operator routes (rules, decisions,
-    feedback) use separate bearer credentials.
+      feedback) use separate bearer credentials.
     """
 
     daemon_threads = True
@@ -1435,7 +1457,9 @@ class ReceiverHttpServer(ThreadingHTTPServer):
         try:
             if self.ssl_context is not None:
                 try:
-                    connection = self.ssl_context.wrap_socket(request, server_side=True)
+                    connection = self.ssl_context.wrap_socket(
+                        request, server_side=True
+                    )
                 except (ssl.SSLError, OSError) as error:
                     self._count("handshake_failures")
                     sys.stderr.write(
@@ -1641,16 +1665,12 @@ class ReceiverRequestHandler(BaseHTTPRequestHandler):
         except ValueError as error:
             self.close_connection = True
             raise ReceiverError(
-                HTTPStatus.BAD_REQUEST,
-                "content_length_invalid",
-                "invalid Content-Length",
+                HTTPStatus.BAD_REQUEST, "content_length_invalid", "invalid Content-Length"
             ) from error
         if length < 0:
             self.close_connection = True
             raise ReceiverError(
-                HTTPStatus.BAD_REQUEST,
-                "content_length_invalid",
-                "invalid Content-Length",
+                HTTPStatus.BAD_REQUEST, "content_length_invalid", "invalid Content-Length"
             )
         if length > MAX_REQUEST_BYTES:
             self.close_connection = True  # the body is left unread
@@ -1781,10 +1801,14 @@ class ReceiverRequestHandler(BaseHTTPRequestHandler):
                         terminal_match.group(1), request
                     )
                 elif promote_match is not None:
-                    response = self.server.store.promote_rule(promote_match.group(1))
+                    response = self.server.store.promote_rule(
+                        promote_match.group(1)
+                    )
                     status = HTTPStatus.OK
                 elif rollback_match is not None:
-                    version = require_integer(request.get("version"), "version", 1)
+                    version = require_integer(
+                        request.get("version"), "version", 1
+                    )
                     response = self.server.store.rollback_rule(
                         rollback_match.group(1), version
                     )
@@ -1792,7 +1816,9 @@ class ReceiverRequestHandler(BaseHTTPRequestHandler):
                 elif feedback_match is not None:
                     false_positive = request.get("false_positive")
                     if not isinstance(false_positive, bool):
-                        raise ProtocolError("false_positive must be a boolean")
+                        raise ProtocolError(
+                            "false_positive must be a boolean"
+                        )
                     self.server.store.record_decision_feedback(
                         feedback_match.group(1), false_positive
                     )
@@ -1822,9 +1848,7 @@ def _parse_arguments() -> argparse.Namespace:
     parser.add_argument("--port", type=int, default=8443)
     parser.add_argument("--cert", help="PEM server certificate chain")
     parser.add_argument("--key", help="PEM server private key")
-    parser.add_argument(
-        "--client-ca", help="PEM CA used to require client certificates"
-    )
+    parser.add_argument("--client-ca", help="PEM CA used to require client certificates")
     parser.add_argument(
         "--token-env",
         default="AC_RECEIVER_TOKEN",

@@ -939,6 +939,27 @@ static void test_integrity_clean_process_has_no_findings(void)
         fixture.log_path,
         "\"event\":\"module_section_modified\"",
         path_needle));
+    /* Loader-written guard pointers, TLS index and cookie, and the control
+       tables, must also compare clean. */
+    AC_CHECK(stats.integrity_guard_slots_checked > 0);
+    AC_CHECK(stats.integrity_guard_hooks == 0);
+    AC_CHECK(stats.integrity_hotpatches == 0);
+    AC_CHECK(!ac_test_log_contains_both(
+        fixture.log_path,
+        "\"event\":\"module_control_table_modified\"",
+        path_needle));
+    AC_CHECK(!ac_test_log_contains_both(
+        fixture.log_path,
+        "\"event\":\"guard_function_pointer_hook\"",
+        path_needle));
+    AC_CHECK(!ac_test_log_contains_both(
+        fixture.log_path,
+        "\"event\":\"module_control_table_anomaly\"",
+        path_needle));
+    AC_CHECK(ac_test_log_contains_both(
+        fixture.log_path,
+        "\"event\":\"module_identity_observed\"",
+        "\"load_config\":\"present\""));
 
     /* Baselines are cached, so a second pass must not re-read any file. */
     {
@@ -1066,6 +1087,358 @@ static void test_integrity_reports_patched_text_rva(void)
     AC_CHECK(found_event);
     AC_CHECK(found_rva);
 
+    ac_test_integrity_teardown(&fixture);
+}
+
+/* Distinct bodies keep /OPT:ICF from folding the victims into one function. */
+int ac_test_hotpatch_victim(int value);
+int ac_test_hotpatch_landing(int value);
+
+int ac_test_hotpatch_victim(int value)
+{
+    return (value * 11) - 5;
+}
+
+int ac_test_hotpatch_landing(int value)
+{
+    return (value ^ 0x5a5a) + 3;
+}
+
+/* Reads the test executable from disk and parses its runtime metadata, the
+   same way the collector builds a baseline. */
+static bool ac_test_own_runtime(
+    const AcIntegrityFixture *fixture,
+    AcPeImage *image,
+    AcPeRuntimeMetadata *runtime,
+    uint8_t **data_out)
+{
+    FILE *file = _wfopen(fixture->target.image_path, L"rb");
+    long length;
+    uint8_t *data;
+
+    *data_out = NULL;
+    if (file == NULL) {
+        return false;
+    }
+    if (fseek(file, 0, SEEK_END) != 0 || (length = ftell(file)) <= 0 ||
+        fseek(file, 0, SEEK_SET) != 0) {
+        (void)fclose(file);
+        return false;
+    }
+    data = (uint8_t *)malloc((size_t)length);
+    if (data == NULL || fread(data, 1u, (size_t)length, file) != (size_t)length) {
+        free(data);
+        (void)fclose(file);
+        return false;
+    }
+    (void)fclose(file);
+    if (ac_pe_parse(data, (size_t)length, image) != AC_PE_OK ||
+        ac_pe_parse_runtime_metadata(image, runtime) != AC_PE_OK) {
+        free(data);
+        return false;
+    }
+    *data_out = data;
+    return true;
+}
+
+static bool ac_test_address_is_free(uintptr_t address)
+{
+    MEMORY_BASIC_INFORMATION information;
+
+    if (VirtualQuery((LPCVOID)address, &information, sizeof(information)) == 0) {
+        return true;
+    }
+    return information.State == MEM_FREE;
+}
+
+/* Writes the canonical hot patch (jmp rel32 into the padding, jmp $-5 at the
+   entry), scans, and restores the original bytes before returning. */
+static bool ac_test_scan_with_hotpatch(
+    AcIntegrityFixture *fixture,
+    uint8_t *entry,
+    int32_t displacement,
+    uint64_t scan_id,
+    AcScanStats *stats)
+{
+    uint8_t *padding = entry - AC_PE_HOTPATCH_PADDING;
+    uint8_t original[AC_PE_HOTPATCH_WINDOW];
+    DWORD protection = 0;
+    DWORD ignored = 0;
+    bool scanned;
+
+    if (!VirtualProtect(padding, AC_PE_HOTPATCH_WINDOW, PAGE_EXECUTE_READWRITE, &protection)) {
+        return false;
+    }
+    memcpy(original, padding, sizeof(original));
+    padding[0] = 0xe9u;
+    memcpy(padding + 1u, &displacement, sizeof(displacement));
+    /* The entry switch is the last write, as a real hot patch does it. */
+    entry[0] = 0xebu;
+    entry[1] = 0xf9u;
+    FlushInstructionCache(GetCurrentProcess(), padding, AC_PE_HOTPATCH_WINDOW);
+
+    memset(stats, 0, sizeof(*stats));
+    scanned = ac_scan_process(fixture->context, &fixture->target, scan_id, stats);
+
+    memcpy(padding, original, sizeof(original));
+    FlushInstructionCache(GetCurrentProcess(), padding, AC_PE_HOTPATCH_WINDOW);
+    (void)VirtualProtect(padding, AC_PE_HOTPATCH_WINDOW, protection, &ignored);
+    return scanned;
+}
+
+/* The supported hot-patch form is classified, not reported as a code
+   modification, when it jumps into a loaded module; the same bytes jumping
+   anywhere else remain a high-severity section finding. */
+static void test_integrity_hotpatch_classified(void)
+{
+    AcIntegrityFixture fixture;
+    AcScanStats stats;
+    int (*volatile victim_pointer)(int) = ac_test_hotpatch_victim;
+    int (*volatile landing_pointer)(int) = ac_test_hotpatch_landing;
+    uint8_t *entry = (uint8_t *)(void *)(uintptr_t)victim_pointer;
+    const uint8_t *landing = (const uint8_t *)(void *)(uintptr_t)landing_pointer;
+    const uintptr_t module_base = (uintptr_t)GetModuleHandleW(NULL);
+    const uint32_t entry_rva = (uint32_t)((uintptr_t)entry - module_base);
+    static const int64_t outside_offsets[] = {
+        -0x10000000ll, -0x20000000ll, 0x40000000ll, -0x40000000ll, 0x60000000ll
+    };
+    uint8_t fill;
+    uint32_t index;
+    bool uniform = true;
+    char needle[96];
+    size_t candidate;
+    int32_t outside_displacement = 0;
+
+    if (!ac_test_integrity_setup(&fixture, L"ac-int-hotpatch")) {
+        AC_CHECK(false);
+        ac_test_integrity_teardown(&fixture);
+        return;
+    }
+
+    /* anticheat_tests links with /FUNCTIONPADMIN, so the linker leaves at
+       least 5 bytes of 0xCC or 0x90 before every function. */
+    fill = entry[-1];
+    for (index = 1; index <= AC_PE_HOTPATCH_PADDING; ++index) {
+        if (entry[-(int)index] != fill) {
+            uniform = false;
+        }
+    }
+    if (!uniform || (fill != 0xccu && fill != 0x90u)) {
+        fprintf(
+            stderr,
+            "ac_test_hotpatch_victim has no hot-patch padding: %02x %02x %02x %02x %02x\n",
+            entry[-5], entry[-4], entry[-3], entry[-2], entry[-1]);
+        AC_CHECK(false);
+        ac_test_integrity_teardown(&fixture);
+        return;
+    }
+
+    memset(&stats, 0, sizeof(stats));
+    AC_CHECK(ac_scan_process(fixture.context, &fixture.target, 1u, &stats));
+    AC_CHECK(stats.integrity_hotpatches == 0);
+
+    /* Into this module: classified as a hot patch. */
+    AC_CHECK(ac_test_scan_with_hotpatch(
+        &fixture,
+        entry,
+        (int32_t)((intptr_t)landing - (intptr_t)entry),
+        2u,
+        &stats));
+    AC_CHECK(stats.integrity_hotpatches > 0);
+    AC_CHECK(ac_test_hotpatch_victim(2) == 17);
+    (void)snprintf(needle, sizeof(needle), "\"entry_rva\":\"0x%08x\"", entry_rva);
+    AC_CHECK(ac_test_log_contains_both(
+        fixture.log_path,
+        "\"event\":\"module_hotpatch_observed\"",
+        needle));
+    AC_CHECK(ac_test_log_contains_both(
+        fixture.log_path,
+        "\"event\":\"module_hotpatch_observed\"",
+        "\"reason\":\"hotpatch_into_loaded_module\""));
+    (void)snprintf(
+        needle,
+        sizeof(needle),
+        "\"modified_rva\":\"0x%08x\"",
+        entry_rva - AC_PE_HOTPATCH_PADDING);
+    AC_CHECK(!ac_test_log_contains(fixture.log_path, needle));
+    (void)snprintf(needle, sizeof(needle), "\"modified_rva\":\"0x%08x\"", entry_rva);
+    AC_CHECK(!ac_test_log_contains(fixture.log_path, needle));
+
+    /* Somewhere no module is mapped: still a code modification. */
+    for (candidate = 0; candidate < sizeof(outside_offsets) / sizeof(outside_offsets[0]); ++candidate) {
+        /* Unsigned arithmetic: a 32-bit address space simply wraps. */
+        const uintptr_t destination =
+            module_base + (uintptr_t)(intptr_t)outside_offsets[candidate];
+
+        if (ac_test_address_is_free(destination)) {
+            outside_displacement = (int32_t)(uint32_t)(destination - (uintptr_t)entry);
+            break;
+        }
+    }
+    AC_CHECK(outside_displacement != 0);
+    if (outside_displacement != 0) {
+        AC_CHECK(ac_test_scan_with_hotpatch(&fixture, entry, outside_displacement, 3u, &stats));
+        AC_CHECK(stats.integrity_blocks_modified > 0);
+        AC_CHECK(stats.integrity_hotpatches == 0);
+        (void)snprintf(
+            needle,
+            sizeof(needle),
+            "\"modified_rva\":\"0x%08x\"",
+            entry_rva - AC_PE_HOTPATCH_PADDING);
+        AC_CHECK(ac_test_log_contains_both(
+            fixture.log_path,
+            "\"pattern\":\"hotpatch_outside_loaded_modules\"",
+            needle));
+    }
+    AC_CHECK(ac_test_hotpatch_victim(2) == 17);
+
+    ac_test_integrity_teardown(&fixture);
+}
+
+/* A modified CFG function table entry in memory is reported with the table,
+   the entry index and the exact RVA. */
+static void test_integrity_control_table_modified(void)
+{
+    AcIntegrityFixture fixture;
+    AcScanStats stats;
+    AcPeImage image;
+    AcPeRuntimeMetadata runtime;
+    uint8_t *file_data = NULL;
+    const AcPeControlTable *table = NULL;
+    const uintptr_t module_base = (uintptr_t)GetModuleHandleW(NULL);
+    uint32_t index;
+    uint8_t *address;
+    DWORD protection = 0;
+    DWORD ignored = 0;
+    char needle[96];
+
+    if (!ac_test_integrity_setup(&fixture, L"ac-int-table")) {
+        AC_CHECK(false);
+        ac_test_integrity_teardown(&fixture);
+        return;
+    }
+    AC_CHECK(ac_test_own_runtime(&fixture, &image, &runtime, &file_data));
+    for (index = 0; index < runtime.table_count; ++index) {
+        if (runtime.tables[index].kind == AC_PE_TABLE_CFG_FUNCTIONS) {
+            table = &runtime.tables[index];
+        }
+    }
+    /* anticheat_tests links with /GUARD:CF. */
+    AC_CHECK(table != NULL);
+    AC_CHECK(runtime.load_config_status == AC_PE_OK);
+    if (table == NULL || table->entry_count < 2u) {
+        free(file_data);
+        ac_test_integrity_teardown(&fixture);
+        return;
+    }
+
+    memset(&stats, 0, sizeof(stats));
+    AC_CHECK(ac_scan_process(fixture.context, &fixture.target, 1u, &stats));
+    AC_CHECK(!ac_test_log_contains(
+        fixture.log_path,
+        "\"event\":\"module_control_table_modified\""));
+
+    /* Second entry, second byte of its RVA. */
+    address = (uint8_t *)(module_base + table->rva + table->entry_size + 1u);
+    AC_CHECK(VirtualProtect(address, 1u, PAGE_READWRITE, &protection));
+    address[0] ^= 0x01u;
+    memset(&stats, 0, sizeof(stats));
+    AC_CHECK(ac_scan_process(fixture.context, &fixture.target, 2u, &stats));
+    address[0] ^= 0x01u;
+    (void)VirtualProtect(address, 1u, protection, &ignored);
+
+    AC_CHECK(stats.integrity_blocks_modified > 0);
+    (void)snprintf(
+        needle,
+        sizeof(needle),
+        "\"modified_rva\":\"0x%08x\"",
+        table->rva + table->entry_size + 1u);
+    AC_CHECK(ac_test_log_contains_both(
+        fixture.log_path,
+        "\"event\":\"module_control_table_modified\"",
+        needle));
+    AC_CHECK(ac_test_log_contains_both(
+        fixture.log_path,
+        "\"table\":\"cfg_function_table\"",
+        "\"entry_index\":1,"));
+
+    free(file_data);
+    ac_test_integrity_teardown(&fixture);
+}
+
+/* Pointing __guard_check_icall_fptr at private memory disables CFG for the
+   module; the collector must report it. The replacement is a `ret`, which is
+   a valid (permissive) check routine, so the process keeps running. */
+static void test_integrity_guard_slot_hook(void)
+{
+    AcIntegrityFixture fixture;
+    AcScanStats stats;
+    AcPeImage image;
+    AcPeRuntimeMetadata runtime;
+    uint8_t *file_data = NULL;
+    const AcPeLoaderSlot *slot = NULL;
+    const uintptr_t module_base = (uintptr_t)GetModuleHandleW(NULL);
+    uint8_t *stub;
+    uintptr_t *slot_address;
+    uintptr_t original;
+    DWORD protection = 0;
+    DWORD ignored = 0;
+    uint32_t index;
+
+    if (!ac_test_integrity_setup(&fixture, L"ac-int-guard")) {
+        AC_CHECK(false);
+        ac_test_integrity_teardown(&fixture);
+        return;
+    }
+    AC_CHECK(ac_test_own_runtime(&fixture, &image, &runtime, &file_data));
+    for (index = 0; index < runtime.slot_count; ++index) {
+        if (runtime.slots[index].kind == AC_PE_SLOT_GUARD_CHECK) {
+            slot = &runtime.slots[index];
+        }
+    }
+    AC_CHECK(slot != NULL);
+    if (slot == NULL || slot->width != sizeof(uintptr_t)) {
+        free(file_data);
+        ac_test_integrity_teardown(&fixture);
+        return;
+    }
+
+    memset(&stats, 0, sizeof(stats));
+    AC_CHECK(ac_scan_process(fixture.context, &fixture.target, 1u, &stats));
+    AC_CHECK(stats.integrity_guard_slots_checked > 0);
+    AC_CHECK(stats.integrity_guard_hooks == 0);
+
+    stub = (uint8_t *)VirtualAlloc(NULL, 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    AC_CHECK(stub != NULL);
+    if (stub == NULL) {
+        free(file_data);
+        ac_test_integrity_teardown(&fixture);
+        return;
+    }
+    stub[0] = 0xc3u;
+    FlushInstructionCache(GetCurrentProcess(), stub, 1u);
+
+    slot_address = (uintptr_t *)(module_base + slot->rva);
+    AC_CHECK(VirtualProtect(slot_address, sizeof(*slot_address), PAGE_READWRITE, &protection));
+    original = *slot_address;
+    *slot_address = (uintptr_t)stub;
+    memset(&stats, 0, sizeof(stats));
+    AC_CHECK(ac_scan_process(fixture.context, &fixture.target, 2u, &stats));
+    *slot_address = original;
+    (void)VirtualProtect(slot_address, sizeof(*slot_address), protection, &ignored);
+    (void)VirtualFree(stub, 0, MEM_RELEASE);
+
+    AC_CHECK(stats.integrity_guard_hooks > 0);
+    AC_CHECK(ac_test_log_contains_both(
+        fixture.log_path,
+        "\"event\":\"guard_function_pointer_hook\"",
+        "\"slot\":\"guard_check_icall\""));
+    AC_CHECK(ac_test_log_contains_both(
+        fixture.log_path,
+        "\"event\":\"guard_function_pointer_hook\"",
+        "\"reason\":\"guard_pointer_outside_loaded_modules\""));
+
+    free(file_data);
     ac_test_integrity_teardown(&fixture);
 }
 
@@ -2481,6 +2854,9 @@ static const AcCoreTestCase g_test_cases[] = {
     {"integrity_patched_text", test_integrity_reports_patched_text_rva},
     {"integrity_module_identity", test_integrity_reports_every_module_identity},
     {"integrity_budget_gap", test_integrity_budget_exhaustion_is_reported},
+    {"integrity_hotpatch_classified", test_integrity_hotpatch_classified},
+    {"integrity_control_table_modified", test_integrity_control_table_modified},
+    {"integrity_guard_slot_hook", test_integrity_guard_slot_hook},
     {"driver_protocol_session", test_driver_protocol_session_layout},
     {"kernel_sequence_gap", test_kernel_sequence_gap_is_detected},
     {"kernel_drop_counter", test_kernel_drop_counter_is_monotonic},

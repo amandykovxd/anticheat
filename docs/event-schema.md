@@ -655,6 +655,9 @@ Fields:
 | `integrity_modules_partial` | unsigned integer |
 | `integrity_modules_skipped` | unsigned integer |
 | `integrity_file_changes` | unsigned integer |
+| `integrity_hotpatches` | unsigned integer |
+| `integrity_guard_slots_checked` | unsigned integer |
+| `integrity_guard_hooks` | unsigned integer |
 | `region_events_omitted` | unsigned integer |
 | `coverage_epoch` | unsigned integer |
 | `coverage_epoch_regions_visited` | unsigned integer |
@@ -806,17 +809,51 @@ the bounded content probe finds a valid PE header.
 ## Module integrity events
 
 The collector reconstructs the bytes the loader is expected to place at each
-executable section of a loader-visible module, normalises the differences the
-loader legitimately introduces, and compares 4 KiB blocks by SHA-256.
+executable section of a loader-visible module, and at each read-only control
+table the loader and runtime consult, normalises the differences the loader
+legitimately introduces, and compares 4 KiB blocks by SHA-256.
+
+Compared ranges:
+
+- every executable section (`IMAGE_SCN_MEM_EXECUTE` or `IMAGE_SCN_CNT_CODE`);
+- the exception directory (`RUNTIME_FUNCTION` entries);
+- from the load configuration: the SafeSEH handler table (x86), the CFG
+  function, IAT-entry and long-jump tables, and the EH continuation table;
+- the TLS callback array, including its null terminator.
+
+A control table that overlaps an executable section is covered by the
+section comparison and not compared twice.
 
 Normalisation applied before comparison:
 
 - base relocations for the observed load delta (`HIGHLOW`, `DIR64`);
 - import address tables from the IAT directory and every `FirstThunk` array;
 - delay-import address tables and module handle slots;
+- slots the loader writes after mapping: the security cookie, the TLS index,
+  and the CFG check and dispatch, XFG, guarded `memcpy` and return-flow
+  function pointers. The function pointers are validated by target instead
+  (`guard_function_pointer_hook`);
 - section bytes with no file backing (`SizeOfRawData` below `VirtualSize`);
 - relocation forms this build cannot apply, which are excluded rather than
   reported.
+
+Not normalised: dynamic value relocations (the load configuration's DVRT,
+used for import call optimisation, retpoline and ARM64X fix-ups) and the
+Windows hot-patch table. `module_identity_observed` states whether an image
+declares either, so a server can attribute section findings in those images.
+
+Hot-patch contract. Exactly one in-place patch form is recognised, the
+classic `/hotpatch` layout: the file has 5 identical padding bytes (`0xCC` or
+`0x90`) before a function entry; memory has `E9 rel32` in that padding and
+`EB F9` (a 2-byte jump back into it) at the entry; and no other byte in the
+window around the entry differs. A patch split across two comparison blocks
+is recognised from either block. When the jump target lies inside a
+loader-visible module the change is reported as `module_hotpatch_observed`
+(`low`) instead of `module_section_modified`; when it lies anywhere else the
+block is reported as `module_section_modified` with `pattern`
+`hotpatch_outside_loaded_modules`. A padding jump without the entry switch,
+a 5-byte jump written over the entry, or any additional difference is an
+ordinary section modification.
 
 The disk-derived baseline is computed once per module load base and cached.
 Every scan rechecks the file volume, file index, size, and last-write time.
@@ -832,6 +869,13 @@ allowed roots. Fields:
 - `path`, `module_base`;
 - `file_sha256`, `file_size`, `file_time`;
 - `volume_serial`, `file_index`;
+- `load_config`, `tls_directory`, `exception_directory`: `absent`, `present`,
+  or the parse status (`truncated`, `malformed`) of a directory that could not
+  be used;
+- `control_tables`: number of control tables found;
+- `guard_flags`: the load configuration's `GuardFlags`, hexadecimal;
+- `dynamic_value_relocations`, `hotpatch_table`: booleans, true when the image
+  declares loader transformations that are not normalised (see above);
 - `reason`: `module_identity_observed`.
 
 The server must compare this identity with the control-plane-pinned application
@@ -963,15 +1007,106 @@ Fields:
 | `observed_sha256` | string | Block digest read from process memory. |
 | `expected_bytes` | string | Up to 16 hexadecimal bytes at `modified_rva`. |
 | `observed_bytes` | string | Same window as observed in memory. |
+| `pattern` | string | `unclassified`, or `hotpatch_outside_loaded_modules` when the change has the hot-patch shape but jumps outside every loaded module. |
+| `hotpatch_target` | hexadecimal string | Present only with `hotpatch_outside_loaded_modules`: the jump target. |
 | `reason` | `executable_section_modified` | |
+
+`expected_bytes` and `observed_bytes` are omitted when `modified_rva` is
+`null`.
 
 This is the detection for inline hooks, trampolines, and single-instruction
 patches that leave the loader module list intact.
 
 Known legitimate producers: packers and DRM that decrypt sections at runtime,
 debuggers holding software breakpoints, and Windows dynamic value relocations
-applied to some system images. Validate against a supported build before any
-rule derived from this event influences a user-facing decision.
+applied to some system images (`dynamic_value_relocations:true` in the
+module's `module_identity_observed`). Validate against a supported build
+before any rule derived from this event influences a user-facing decision.
+
+### `module_hotpatch_observed`
+
+Severity: `low`.
+
+A change matching the hot-patch contract whose jump lands inside a
+loader-visible module. It is counted in `integrity_hotpatches`, not
+`integrity_blocks_modified`. Fields:
+
+- `path`, `module_base`;
+- `section`;
+- `entry_rva`: the patched function entry;
+- `padding_rva`: start of the 5-byte padding holding the jump;
+- `padding_byte`: `0xcc` or `0x90`, the padding in the file;
+- `target`: jump target;
+- `target_module`: path of the module containing `target`;
+- `reason`: `hotpatch_into_loaded_module`.
+
+Operating-system and vendor hot patches land in signed images. A redirect
+into a module the application does not ship is visible here and, through
+`target_module`, in `module_outside_allowed_roots` and the manifest events.
+
+### `module_control_table_modified`
+
+Severity: `high`.
+
+A control table differs from the file after relocation. Fields:
+
+| Field | Type | Contract |
+| --- | --- | --- |
+| `path`, `module_base` | | As above. |
+| `section` | string | Section containing the start of the table; empty when the table starts in the headers. |
+| `table` | string | `exception_directory`, `safeseh_handlers`, `cfg_function_table`, `cfg_iat_entry_table`, `cfg_longjump_table`, `eh_continuation_table`, or `tls_callbacks`. |
+| `table_rva` | hexadecimal string | Start of the table. |
+| `table_size` | unsigned integer | Compared bytes, including the TLS terminator. |
+| `entry_index` | unsigned integer or `null` | Index of the entry holding `modified_rva`; `null` when unknown. |
+| `block_rva`, `block_size` | | The 4 KiB comparison block. |
+| `modified_rva` | hexadecimal string or `null` | First differing byte. |
+| `expected_sha256`, `observed_sha256` | string | Block digests. |
+| `expected_bytes`, `observed_bytes` | string | Up to 16 bytes at `modified_rva`; empty when it is `null`. |
+| `reason` | `control_table_modified` | |
+
+A rewritten exception directory redirects unwinding and exception handlers;
+an added or changed TLS callback runs code on every new thread; edited
+SafeSEH, CFG or EH continuation tables widen the set of accepted targets.
+
+### `module_control_table_anomaly`
+
+Severity: `medium`. Emitted once per module baseline. Describes the file on
+disk, not process memory. Fields:
+
+- `path`, `module_base`;
+- `table`: a table name as above, or `load_config`, `tls_directory`,
+  `exception_directory` for a directory that could not be parsed;
+- with `reason` `runtime_directory_malformed`: `status`, the parse status;
+- with `reason` `control_table_entry_outside_executable_section`: `table_rva`,
+  `entries`, `validated_entries` (at most 1,048,576 per table) and
+  `invalid_entries`, the entries that do not point into an executable
+  section of the image.
+
+Every directory field is bounds-checked against the file and `SizeOfImage`;
+a malformed directory contributes no tables or slots and the rest of the
+module is still validated.
+
+### `guard_function_pointer_hook`
+
+Severity: `high`.
+
+A loader-written function pointer neither holds its relocated on-disk value
+nor points into a loader-visible module. Overwriting
+`__guard_check_icall_fptr` with a stub, for example, disables Control Flow
+Guard for the module. Fields:
+
+- `path`, `module_base`;
+- `slot`: `guard_check_icall`, `guard_dispatch_icall`,
+  `guard_xfg_check_icall`, `guard_xfg_dispatch_icall`,
+  `guard_xfg_table_dispatch_icall`, `guard_memcpy`,
+  `guard_rf_failure_routine`, or `guard_rf_verify_stack_pointer`;
+- `slot_rva`;
+- `target`: pointer read from the slot;
+- `expected`: the relocated on-disk value;
+- `reason`: `guard_pointer_outside_loaded_modules`.
+
+At most 16 are reported per module and scan, and the reads count against the
+integrity byte budget.
 
 ### `import_table_hook`
 

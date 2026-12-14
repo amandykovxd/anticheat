@@ -31,6 +31,7 @@ include(CTest)
 if(BUILD_TESTING)
     add_executable(anticheat_portable_tests tests/test_portable.c)
     target_link_libraries(anticheat_portable_tests PRIVATE anticheat_portable)
+    target_include_directories(anticheat_portable_tests PRIVATE tests/fixtures/pe)
     target_compile_definitions(anticheat_portable_tests PRIVATE
         AC_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     ac_enable_warnings(anticheat_portable_tests)
@@ -60,6 +61,15 @@ if(BUILD_TESTING)
         pe_malformed_bounds
         pe_rejects_non_pe
         pe_relocation_bounds
+        pe_metadata_msvc_x64
+        pe_metadata_msvc_x86
+        pe_metadata_mingw_tls
+        pe_metadata_hostile
+        pe_loader_slot_mask
+        pe_materialize_range
+        pe_find_difference
+        pe_hotpatch_contract
+        pe_loader_simulation
         sha512_vectors
         ed25519_rfc8032
         ed25519_malleability
@@ -102,6 +112,20 @@ if(BUILD_TESTING)
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
                 ENVIRONMENT
                     "PYTHONDONTWRITEBYTECODE=1;PYTHONWARNINGS=error::ResourceWarning"
+        )
+        add_test(
+            NAME portable.pe_fixtures_reproducible
+            COMMAND
+                ${Python3_EXECUTABLE}
+                tests/fixtures/pe/generate_pe_fixtures.py --check
+        )
+        set_tests_properties(
+            portable.pe_fixtures_reproducible
+            PROPERTIES
+                LABELS "portable"
+                TIMEOUT 30
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1"
         )
         add_test(
             NAME manifest.signing
@@ -427,6 +451,18 @@ if(BUILD_TESTING)
     add_executable(anticheat_tests tests/test_core.c)
     target_link_libraries(anticheat_tests PRIVATE anticheat_core)
     ac_enable_warnings(anticheat_tests)
+    if(MSVC)
+        # The integrity tests patch this executable's own hot-patch padding,
+        # CFG function table and guard check pointer, so it must have them:
+        # /FUNCTIONPADMIN reserves padding before every function (x86 also
+        # needs /hotpatch for the 2-byte entry instruction) and /guard:cf
+        # emits the CFG tables and guard slots.
+        target_compile_options(anticheat_tests PRIVATE /guard:cf)
+        target_link_options(anticheat_tests PRIVATE /FUNCTIONPADMIN /GUARD:CF)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+            target_compile_options(anticheat_tests PRIVATE /hotpatch)
+        endif()
+    endif()
 
     set(AC_CORE_TEST_CASES
         path_boundaries
@@ -445,6 +481,9 @@ if(BUILD_TESTING)
         integrity_patched_text
         integrity_module_identity
         integrity_budget_gap
+        integrity_hotpatch_classified
+        integrity_control_table_modified
+        integrity_guard_slot_hook
         driver_protocol_session
         kernel_sequence_gap
         kernel_drop_counter

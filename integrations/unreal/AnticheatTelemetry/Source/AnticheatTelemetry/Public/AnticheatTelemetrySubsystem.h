@@ -33,7 +33,7 @@ enum class EAnticheatKernelMode : uint8
 };
 
 /** What your game backend hands to the client: the receiver's reply to
-*  POST /v1/attestations/challenges plus the collector ID it asked for. */
+ *  POST /v1/attestations/challenges plus the collector ID it asked for. */
 USTRUCT(BlueprintType)
 struct ANTICHEATTELEMETRY_API FAnticheatLaunchTicket
 {

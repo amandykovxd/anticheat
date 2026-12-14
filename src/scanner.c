@@ -1275,7 +1275,7 @@ bool ac_scan_process(
     DWORD error = ERROR_SUCCESS;
     ULONGLONG started_ms;
     size_t index;
-    char details[2048];
+    char details[3072];
 
     if (context == NULL || target == NULL || target->process == NULL || stats_out == NULL) {
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -1435,7 +1435,9 @@ bool ac_scan_process(
         "\"integrity_iat_slots_checked\":%zu,\"integrity_iat_hooks\":%zu,"
         "\"integrity_export_slots_checked\":%zu,\"integrity_export_hooks\":%zu,"
         "\"integrity_modules_partial\":%zu,\"integrity_modules_skipped\":%zu,"
-        "\"integrity_file_changes\":%zu,\"region_events_omitted\":%zu,"
+        "\"integrity_file_changes\":%zu,\"integrity_hotpatches\":%zu,"
+        "\"integrity_guard_slots_checked\":%zu,\"integrity_guard_hooks\":%zu,"
+        "\"region_events_omitted\":%zu,"
         "\"coverage_epoch\":%" PRIu64
         ",\"coverage_epoch_regions_visited\":%" PRIu64
         ",\"coverage_oldest_unvisited_ms\":%" PRIu64
@@ -1474,6 +1476,9 @@ bool ac_scan_process(
         stats.integrity_modules_partial,
         stats.integrity_modules_skipped,
         stats.integrity_file_changes,
+        stats.integrity_hotpatches,
+        stats.integrity_guard_slots_checked,
+        stats.integrity_guard_hooks,
         stats.region_events_omitted,
         stats.coverage_epoch,
         stats.coverage_epoch_regions_visited,

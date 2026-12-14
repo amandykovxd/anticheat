@@ -26,6 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
@@ -321,7 +322,9 @@ class ReceiverStoreTests(unittest.TestCase):
 
     def test_stale_heartbeat_marks_session_terminal(self) -> None:
         state = self.store.session_status(self.session_id)
-        expired = self.store.expire_sessions(int(state["heartbeat_deadline_ms"]) + 1)
+        expired = self.store.expire_sessions(
+            int(state["heartbeat_deadline_ms"]) + 1
+        )
         self.assertEqual(expired, 1)
         terminal = self.store.session_status(self.session_id)
         self.assertEqual(terminal["state"], "heartbeat_timeout")
@@ -351,10 +354,14 @@ class ReceiverStoreTests(unittest.TestCase):
                 }
             },
         }
-        status, response = self.store.mark_session_terminal(self.session_id, request)
+        status, response = self.store.mark_session_terminal(
+            self.session_id, request
+        )
         self.assertEqual(status, HTTPStatus.ACCEPTED)
         self.assertFalse(response["duplicate"])
-        status, response = self.store.mark_session_terminal(self.session_id, request)
+        status, response = self.store.mark_session_terminal(
+            self.session_id, request
+        )
         self.assertEqual(status, HTTPStatus.OK)
         self.assertTrue(response["duplicate"])
         state = self.store.session_status(self.session_id)
@@ -448,9 +455,7 @@ class CollectorAttestationTests(unittest.TestCase):
             )
         self.assertEqual(captured.exception.status, HTTPStatus.CONFLICT)
         self.assertEqual(captured.exception.code, "session_reservation_invalid")
-        self.assertEqual(
-            self.store.session_status(session_id)["state"], "awaiting_attestation"
-        )
+        self.assertEqual(self.store.session_status(session_id)["state"], "awaiting_attestation")
 
     def test_unregistered_collector_cannot_request_challenge(self) -> None:
         with self.assertRaises(ReceiverError) as captured:
@@ -462,12 +467,16 @@ class CollectorAttestationTests(unittest.TestCase):
         records = make_attestation_records(
             seed, challenge, self.file_digest, self.mapped_digest
         )
-        status, _ = self.store.append_batch(session_id, batch_request(seed, records))
+        status, _ = self.store.append_batch(
+            session_id, batch_request(seed, records)
+        )
         self.assertEqual(status, HTTPStatus.ACCEPTED)
         state = self.store.session_status(session_id)
         self.assertTrue(state["attestation_required"])
         self.assertTrue(state["attestation_verified"])
-        self.assertEqual(state["attestation_challenge_id"], challenge["challenge_id"])
+        self.assertEqual(
+            state["attestation_challenge_id"], challenge["challenge_id"]
+        )
 
     def test_invalid_nonce_response_is_rejected(self) -> None:
         challenge, session_id, seed = self._challenge_and_session()
@@ -501,7 +510,9 @@ class CollectorAttestationTests(unittest.TestCase):
         first_records = make_attestation_records(
             first_seed, challenge, self.file_digest, self.mapped_digest
         )
-        self.store.append_batch(first_session, batch_request(first_seed, first_records))
+        self.store.append_batch(
+            first_session, batch_request(first_seed, first_records)
+        )
 
         _, second_challenge = self.store.create_attestation_challenge(
             {"collector_id": "test-endpoint"}
@@ -526,7 +537,9 @@ class CollectorAttestationTests(unittest.TestCase):
             self.store.append_batch(
                 second["session_id"], batch_request(second_seed, second_records)
             )
-        self.assertEqual(captured.exception.code, "collector_attestation_wrong_session")
+        self.assertEqual(
+            captured.exception.code, "collector_attestation_wrong_session"
+        )
 
     def test_consumed_challenge_cannot_be_submitted_again(self) -> None:
         challenge, session_id, seed = self._challenge_and_session()
@@ -578,14 +591,18 @@ class CollectorAttestationTests(unittest.TestCase):
         records = make_attestation_records(
             seed, challenge, self.file_digest, self.mapped_digest
         )
-        status, _ = restarted.append_batch(session_id, batch_request(seed, records))
+        status, _ = restarted.append_batch(
+            session_id, batch_request(seed, records)
+        )
         self.assertEqual(status, HTTPStatus.ACCEPTED)
         self.assertTrue(restarted.session_status(session_id)["attestation_verified"])
 
     def test_modified_mapped_identity_is_rejected(self) -> None:
         challenge, session_id, seed = self._challenge_and_session()
         modified = "9" + self.mapped_digest[1:]
-        records = make_attestation_records(seed, challenge, self.file_digest, modified)
+        records = make_attestation_records(
+            seed, challenge, self.file_digest, modified
+        )
         with self.assertRaises(ReceiverError) as captured:
             self.store.append_batch(session_id, batch_request(seed, records))
         self.assertEqual(captured.exception.code, "collector_attestation_invalid")
@@ -661,7 +678,9 @@ class CorrelationRulesTests(unittest.TestCase):
                 schema_version=5,
             )
         )
-        self.store.append_batch(session["session_id"], batch_request(seed_hex, records))
+        self.store.append_batch(
+            session["session_id"], batch_request(seed_hex, records)
+        )
         return session["session_id"]
 
     def test_new_rule_is_audit_only_and_references_inputs(self) -> None:
@@ -681,7 +700,7 @@ class CorrelationRulesTests(unittest.TestCase):
             unknown = connection.execute(
                 """
                 SELECT raw_json FROM correlation_events
-                WHERE session_id = ? AND event_name = 'future_unknown_event'
+                 WHERE session_id = ? AND event_name = 'future_unknown_event'
                 """,
                 (session_id,),
             ).fetchone()
@@ -707,7 +726,9 @@ class CorrelationRulesTests(unittest.TestCase):
             self.store.install_rule(self._rule(1))
         second = self.store.install_rule(self._rule(2))
         self.assertEqual(second["version"], 2)
-        rolled_back = self.store.rollback_rule("kernel-memory-correlation", 1)
+        rolled_back = self.store.rollback_rule(
+            "kernel-memory-correlation", 1
+        )
         self.assertEqual(rolled_back["version"], 1)
         with self.store._connect() as connection:
             actions = [
@@ -715,7 +736,7 @@ class CorrelationRulesTests(unittest.TestCase):
                 for row in connection.execute(
                     """
                     SELECT action FROM correlation_rule_audit
-                    WHERE rule_id = ? ORDER BY audit_id
+                     WHERE rule_id = ? ORDER BY audit_id
                     """,
                     ("kernel-memory-correlation",),
                 ).fetchall()
@@ -889,9 +910,7 @@ class SpoolTests(unittest.TestCase):
         self.assertEqual(second.records, 2)
 
     @staticmethod
-    def _patched_identity(
-        device: int | None, inode_offset: int, inode: int | None = None
-    ) -> Any:
+    def _patched_identity(device: int | None, inode_offset: int, inode: int | None = None) -> Any:
         """Patch os.fstat so file identities are deterministic across hosts.
 
         The shipper takes identities from the opened descriptor (issue #36).
@@ -928,7 +947,8 @@ class SpoolTests(unittest.TestCase):
         _, records = make_session_records(2)
         self._write_records(records)
         with closing(sqlite3.connect(self.database)) as connection:
-            connection.execute("""
+            connection.execute(
+                """
                 CREATE TABLE source_cursor (
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                     source_path TEXT NOT NULL,
@@ -937,7 +957,8 @@ class SpoolTests(unittest.TestCase):
                     byte_offset INTEGER NOT NULL,
                     active_local_session_id TEXT
                 )
-                """)
+                """
+            )
             connection.execute(
                 "INSERT INTO source_cursor VALUES (1, ?, 7, 42, 0, NULL)",
                 (str(self.log.resolve()),),
@@ -993,7 +1014,9 @@ class SpoolTests(unittest.TestCase):
 
         for _ in range(10):
             try:
-                result = spool.ingest_available(batch_records=2, batch_bytes=64 * 1024)
+                result = spool.ingest_available(
+                    batch_records=2, batch_bytes=64 * 1024
+                )
                 reached_end = result.at_end
             except SpoolLimitError:
                 observed_backpressure = True
@@ -1075,9 +1098,7 @@ class SpoolRotationGenerationTests(unittest.TestCase):
         between the shipper's lookups and its open."""
         real_open = Path.open
 
-        def patched(
-            path: Path, mode: str = "r", *arguments: Any, **keywords: Any
-        ) -> Any:
+        def patched(path: Path, mode: str = "r", *arguments: Any, **keywords: Any) -> Any:
             pending = hooks.get(path) if mode == "rb" else None
             hook = pending.pop(0) if pending else None
             if hook is not None:
@@ -1205,12 +1226,16 @@ class HttpAuthenticationTests(unittest.TestCase):
         self.thread.join(timeout=2)
 
     def test_authenticated_http_request_reaches_reference_receiver(self) -> None:
-        client = ReceiverClient(self.endpoint, "t" * 32, allow_insecure_http=True)
+        client = ReceiverClient(
+            self.endpoint, "t" * 32, allow_insecure_http=True
+        )
         response = client.request("/v1/sessions", session_request(self.seed))
         self.assertEqual(len(response["session_id"]), 32)
 
     def test_invalid_bearer_token_is_rejected(self) -> None:
-        client = ReceiverClient(self.endpoint, "x" * 32, allow_insecure_http=True)
+        client = ReceiverClient(
+            self.endpoint, "x" * 32, allow_insecure_http=True
+        )
         with self.assertRaises(RemoteRejectedError) as captured:
             client.request("/v1/sessions", session_request(self.seed))
         self.assertEqual(captured.exception.status, HTTPStatus.UNAUTHORIZED)
@@ -1288,9 +1313,7 @@ class _ReceiverServerFixture(unittest.TestCase):
             connection.close()
 
 
-@unittest.skipUnless(
-    shutil.which("openssl"), "openssl is required to issue a test certificate"
-)
+@unittest.skipUnless(shutil.which("openssl"), "openssl is required to issue a test certificate")
 class ReceiverTlsHandshakeTests(_ReceiverServerFixture):
     def setUp(self) -> None:
         self.certificates = tempfile.TemporaryDirectory()
@@ -1300,22 +1323,11 @@ class ReceiverTlsHandshakeTests(_ReceiverServerFixture):
         key = directory / "key.pem"
         subprocess.run(
             [
-                "openssl",
-                "req",
-                "-x509",
-                "-newkey",
-                "rsa:2048",
-                "-nodes",
-                "-keyout",
-                str(key),
-                "-out",
-                str(self.cert),
-                "-subj",
-                "/CN=localhost",
-                "-addext",
-                "subjectAltName=IP:127.0.0.1",
-                "-days",
-                "1",
+                "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                "-keyout", str(key), "-out", str(self.cert),
+                "-subj", "/CN=localhost",
+                "-addext", "subjectAltName=IP:127.0.0.1",
+                "-days", "1",
             ],
             check=True,
             capture_output=True,
@@ -1453,9 +1465,7 @@ class ReceiverConnectionLimitTests(_ReceiverServerFixture):
     def test_invalid_limits_are_rejected(self) -> None:
         store = ReceiverStore(":memory:")
         with self.assertRaises(ValueError):
-            ReceiverHttpServer(
-                ("127.0.0.1", 0), store, ENDPOINT_TOKEN, max_connections=0
-            )
+            ReceiverHttpServer(("127.0.0.1", 0), store, ENDPOINT_TOKEN, max_connections=0)
 
 
 class ReceiverOperatorCredentialTests(_ReceiverServerFixture):
@@ -1520,7 +1530,9 @@ class ReceiverOperatorRouteAuthenticationTests(_ReceiverServerFixture):
                 with self.subTest(token=token, method=method, path=path):
                     status, value = self.request(method, path, token, body)
                     self.assertEqual(status, HTTPStatus.UNAUTHORIZED)
-                    self.assertEqual(value["error"]["code"], "authentication_required")
+                    self.assertEqual(
+                        value["error"]["code"], "authentication_required"
+                    )
 
 
 class ReceiverRequestFramingTests(_ReceiverServerFixture):
@@ -1530,12 +1542,8 @@ class ReceiverRequestFramingTests(_ReceiverServerFixture):
         connection = self.raw_connection()
         connection.sendall(
             b"POST /v1/sessions HTTP/1.1\r\nHost: x\r\n"
-            b"Authorization: Bearer "
-            + ENDPOINT_TOKEN.encode()
-            + b"\r\n"
-            + headers
-            + b"\r\n"
-            + body
+            b"Authorization: Bearer " + ENDPOINT_TOKEN.encode() + b"\r\n"
+            + headers + b"\r\n" + body
         )
         return self.read_until_closed(connection)
 
@@ -1590,9 +1598,7 @@ class ReceiverFailureResponseTests(_ReceiverServerFixture):
         for literal in ("NaN", "Infinity", "-Infinity"):
             with self.subTest(literal=literal):
                 body = f'{{"protocol_version": {literal}}}'.encode()
-                status, value = self.request(
-                    "POST", "/v1/sessions", ENDPOINT_TOKEN, body
-                )
+                status, value = self.request("POST", "/v1/sessions", ENDPOINT_TOKEN, body)
                 self.assertEqual(status, HTTPStatus.BAD_REQUEST)
                 self.assertEqual(value["error"]["code"], "json_invalid")
 
@@ -1612,9 +1618,7 @@ class ReceiverFailureResponseTests(_ReceiverServerFixture):
             with self.subTest(error=type(error).__name__), mock.patch.object(
                 server.store, "create_session", side_effect=error
             ):
-                status, value = self.request(
-                    "POST", "/v1/sessions", ENDPOINT_TOKEN, body
-                )
+                status, value = self.request("POST", "/v1/sessions", ENDPOINT_TOKEN, body)
                 self.assertEqual(status, HTTPStatus.BAD_REQUEST)
                 self.assertEqual(value["error"]["code"], "request_invalid")
 

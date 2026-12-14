@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
@@ -106,11 +107,9 @@ class WatchdogSupervisorTests(unittest.TestCase):
             self.log,
             lambda: self.session_id,
             notifier
-            or (
-                lambda session_id, request: self.notifications.append(
-                    (session_id, request)
-                )
-            ),
+            or (lambda session_id, request: self.notifications.append(
+                (session_id, request)
+            )),
             restart_limit=restart_limit,
             process_factory=self.factory,
             clock=lambda: self.clock_value,
@@ -337,7 +336,9 @@ class WatchdogSupervisorTests(unittest.TestCase):
         assert isinstance(process, FakeProcess)
         process.exit_code = 9
         self.assertEqual(supervisor.poll_once(), "restart_budget_exhausted")
-        self.assertEqual(self.notifications[0][1]["state"], "restart_budget_exhausted")
+        self.assertEqual(
+            self.notifications[0][1]["state"], "restart_budget_exhausted"
+        )
 
     def test_modified_binary_is_rejected_before_launch(self) -> None:
         supervisor = self._supervisor()

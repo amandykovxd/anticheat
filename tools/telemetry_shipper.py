@@ -33,6 +33,7 @@ from transport_common import (
     verify_record,
 )
 
+
 DEFAULT_MAX_SPOOL_BYTES = 64 * 1024 * 1024
 DEFAULT_MAX_SPOOL_AGE_SECONDS = 24 * 60 * 60
 DEFAULT_BATCH_RECORDS = 128
@@ -125,7 +126,8 @@ class TransportSpool:
     def _initialize(self) -> None:
         with self._connect() as connection:
             connection.execute("PRAGMA journal_mode = WAL")
-            connection.executescript("""
+            connection.executescript(
+                """
                 CREATE TABLE IF NOT EXISTS source_cursor (
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                     source_path TEXT NOT NULL,
@@ -167,7 +169,8 @@ class TransportSpool:
                     FOREIGN KEY (local_session_id)
                         REFERENCES local_sessions(local_session_id)
                 );
-                """)
+                """
+            )
             columns = {
                 row["name"]
                 for row in connection.execute(
@@ -302,15 +305,15 @@ class TransportSpool:
                 "ingestion is paused without deleting evidence"
             )
 
-    def _initialize_cursor(self, connection: sqlite3.Connection) -> sqlite3.Row:
+    def _initialize_cursor(
+        self, connection: sqlite3.Connection
+    ) -> sqlite3.Row:
         cursor = connection.execute(
             "SELECT * FROM source_cursor WHERE singleton = 1"
         ).fetchone()
         if cursor is not None:
             if cursor["source_path"] != str(self.source):
-                raise SourceGapError(
-                    "spool database belongs to a different source path"
-                )
+                raise SourceGapError("spool database belongs to a different source path")
             return cursor
 
         handle, identity, _ = self._open_identified(self.source)
@@ -359,7 +362,7 @@ class TransportSpool:
         connection.execute(
             """
             UPDATE source_cursor SET active_local_session_id = ?
-            WHERE singleton = 1
+             WHERE singleton = 1
             """,
             (local_session_id,),
         )
@@ -419,8 +422,8 @@ class TransportSpool:
                     connection.execute(
                         """
                         UPDATE source_cursor
-                            SET file_identity = ?, byte_offset = 0
-                        WHERE singleton = 1
+                           SET file_identity = ?, byte_offset = 0
+                         WHERE singleton = 1
                         """,
                         (successor,),
                     )
@@ -446,9 +449,7 @@ class TransportSpool:
                             source_file.seek(line_offset)
                             break
                         if raw in (b"\n", b"\r\n"):
-                            raise ProtocolError(
-                                "blank lines are not valid telemetry records"
-                            )
+                            raise ProtocolError("blank lines are not valid telemetry records")
 
                         document = decode_record(raw)
                         event_sequence = require_integer(
@@ -461,7 +462,10 @@ class TransportSpool:
                             event_sequence == 1
                             and event_name == "log_segment_opened"
                             and session is not None
-                            and (bool(records) or int(session["next_event_seq"]) != 1)
+                            and (
+                                bool(records)
+                                or int(session["next_event_seq"]) != 1
+                            )
                         )
                         if new_collector_session and records:
                             source_file.seek(line_offset)
@@ -489,13 +493,8 @@ class TransportSpool:
                             raw, chain_head, first_event_seq + len(records)
                         )
                         encoded = verified.raw.decode("utf-8")
-                        projected_bytes = sum(
-                            len(item.encode("utf-8")) for item in records
-                        )
-                        if (
-                            records
-                            and projected_bytes + len(verified.raw) > batch_bytes
-                        ):
+                        projected_bytes = sum(len(item.encode("utf-8")) for item in records)
+                        if records and projected_bytes + len(verified.raw) > batch_bytes:
                             source_file.seek(line_offset)
                             break
                         records.append(encoded)
@@ -520,8 +519,8 @@ class TransportSpool:
                             connection.execute(
                                 """
                                 UPDATE local_sessions
-                                    SET requested_server_session_id = ?
-                                WHERE local_session_id = ?
+                                   SET requested_server_session_id = ?
+                                 WHERE local_session_id = ?
                                 """,
                                 (requested_session, session["local_session_id"]),
                             )
@@ -574,9 +573,9 @@ class TransportSpool:
                 connection.execute(
                     """
                     UPDATE local_sessions
-                        SET local_chain_head = ?, next_event_seq = ?,
-                            next_batch_seq = ?
-                    WHERE local_session_id = ?
+                       SET local_chain_head = ?, next_event_seq = ?,
+                           next_batch_seq = ?
+                     WHERE local_session_id = ?
                     """,
                     (
                         chain_head,
@@ -606,11 +605,15 @@ class TransportSpool:
 
     def unregistered_sessions(self) -> list[sqlite3.Row]:
         with self._connect() as connection:
-            return list(connection.execute("""
+            return list(
+                connection.execute(
+                    """
                     SELECT * FROM local_sessions
-                    WHERE server_session_id IS NULL
-                    ORDER BY created_at_ms, local_session_id
-                    """))
+                     WHERE server_session_id IS NULL
+                     ORDER BY created_at_ms, local_session_id
+                    """
+                )
+            )
 
     def register_session(
         self,
@@ -641,7 +644,7 @@ class TransportSpool:
                 anchor = connection.execute(
                     """
                     SELECT * FROM pending_batches
-                    WHERE local_session_id = ? AND batch_seq = ?
+                     WHERE local_session_id = ? AND batch_seq = ?
                     """,
                     (local_session_id, remote_batch),
                 ).fetchone()
@@ -656,7 +659,7 @@ class TransportSpool:
                 connection.execute(
                     """
                     DELETE FROM pending_batches
-                    WHERE local_session_id = ? AND batch_seq <= ?
+                     WHERE local_session_id = ? AND batch_seq <= ?
                     """,
                     (local_session_id, remote_batch),
                 )
@@ -664,10 +667,10 @@ class TransportSpool:
             connection.execute(
                 """
                 UPDATE local_sessions
-                    SET server_session_id = ?, heartbeat_interval_ms = ?,
-                        acknowledged_batch_seq = ?, acknowledged_event_seq = ?,
-                        acknowledged_chain_head = ?
-                WHERE local_session_id = ?
+                   SET server_session_id = ?, heartbeat_interval_ms = ?,
+                       acknowledged_batch_seq = ?, acknowledged_event_seq = ?,
+                       acknowledged_chain_head = ?
+                 WHERE local_session_id = ?
                 """,
                 (
                     server_session_id,
@@ -681,14 +684,16 @@ class TransportSpool:
 
     def next_pending_batch(self) -> sqlite3.Row | None:
         with self._connect() as connection:
-            return connection.execute("""
+            return connection.execute(
+                """
                 SELECT b.*, s.server_session_id
-                FROM pending_batches AS b
-                JOIN local_sessions AS s USING (local_session_id)
-                WHERE s.server_session_id IS NOT NULL
-                ORDER BY s.created_at_ms, b.batch_seq
-                LIMIT 1
-                """).fetchone()
+                  FROM pending_batches AS b
+                  JOIN local_sessions AS s USING (local_session_id)
+                 WHERE s.server_session_id IS NOT NULL
+                 ORDER BY s.created_at_ms, b.batch_seq
+                 LIMIT 1
+                """
+            ).fetchone()
 
     def acknowledge_batch(
         self,
@@ -702,7 +707,7 @@ class TransportSpool:
             batch = connection.execute(
                 """
                 SELECT * FROM pending_batches
-                WHERE local_session_id = ? AND batch_seq = ?
+                 WHERE local_session_id = ? AND batch_seq = ?
                 """,
                 (local_session_id, batch_seq),
             ).fetchone()
@@ -716,16 +721,16 @@ class TransportSpool:
             connection.execute(
                 """
                 UPDATE local_sessions
-                    SET acknowledged_batch_seq = ?, acknowledged_event_seq = ?,
-                        acknowledged_chain_head = ?
-                WHERE local_session_id = ?
+                   SET acknowledged_batch_seq = ?, acknowledged_event_seq = ?,
+                       acknowledged_chain_head = ?
+                 WHERE local_session_id = ?
                 """,
                 (batch_seq, last_event_seq, chain_head, local_session_id),
             )
             connection.execute(
                 """
                 DELETE FROM pending_batches
-                WHERE local_session_id = ? AND batch_seq = ?
+                 WHERE local_session_id = ? AND batch_seq = ?
                 """,
                 (local_session_id, batch_seq),
             )
@@ -733,12 +738,14 @@ class TransportSpool:
     def heartbeat_candidate(self, force: bool = False) -> sqlite3.Row | None:
         now = _now_ms()
         with self._connect() as connection:
-            row = connection.execute("""
+            row = connection.execute(
+                """
                 SELECT s.* FROM local_sessions AS s
-                JOIN source_cursor AS c
-                    ON c.active_local_session_id = s.local_session_id
-                WHERE s.server_session_id IS NOT NULL
-                """).fetchone()
+                 JOIN source_cursor AS c
+                   ON c.active_local_session_id = s.local_session_id
+                 WHERE s.server_session_id IS NOT NULL
+                """
+            ).fetchone()
             if row is None:
                 return None
             due = now - int(row["last_heartbeat_at_ms"]) >= int(
@@ -751,8 +758,8 @@ class TransportSpool:
             connection.execute(
                 """
                 UPDATE local_sessions
-                    SET heartbeat_seq = ?, last_heartbeat_at_ms = ?
-                WHERE local_session_id = ? AND heartbeat_seq = ?
+                   SET heartbeat_seq = ?, last_heartbeat_at_ms = ?
+                 WHERE local_session_id = ? AND heartbeat_seq = ?
                 """,
                 (heartbeat_seq, _now_ms(), local_session_id, heartbeat_seq - 1),
             )
@@ -772,17 +779,9 @@ class ReceiverClient:
         timeout_seconds: float = 10.0,
     ) -> None:
         parsed = urllib.parse.urlsplit(endpoint)
-        if parsed.scheme not in (
-            {"https", "http"} if allow_insecure_http else {"https"}
-        ):
+        if parsed.scheme not in ({"https", "http"} if allow_insecure_http else {"https"}):
             raise ShipperError("receiver endpoint must use HTTPS")
-        if (
-            not parsed.hostname
-            or parsed.username
-            or parsed.password
-            or parsed.query
-            or parsed.fragment
-        ):
+        if not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ShipperError("receiver endpoint is malformed")
         self.endpoint = endpoint.rstrip("/")
         self.bearer_token = bearer_token
@@ -845,7 +844,9 @@ class TelemetryShipper:
                 "chain_seed": session["chain_seed"],
             }
             if session["requested_server_session_id"] is not None:
-                request["requested_session_id"] = session["requested_server_session_id"]
+                request["requested_session_id"] = session[
+                    "requested_server_session_id"
+                ]
             response = self.receiver.request("/v1/sessions", request)
             server_session_id = require_string(
                 response.get("session_id"), "response.session_id", 32

@@ -4,9 +4,9 @@
 The demo starts every component on this machine and tears it down again:
 
 1. tools/reference_receiver.py on 127.0.0.1 over plaintext HTTP
-    (--allow-insecure-http; local demonstration only, never a deployment);
+   (--allow-insecure-http; local demonstration only, never a deployment);
 2. the harmless suspicious fixture for this platform, a process that holds an
-    anonymous executable mapping it never executes;
+   anonymous executable mapping it never executes;
 3. the built collector, scanning the fixture for a bounded time;
 4. tools/telemetry_shipper.py --once, delivering the hash-chained log;
 5. tools/verify_log.py, checking the chain offline.
@@ -48,13 +48,7 @@ SEVERITY_ORDER = ("critical", "high", "medium", "low", "info")
 PLATFORMS = {
     "darwin": {
         "name": "macOS",
-        "fixture": [
-            TOOLS / "macos_suspicious_fixture.py",
-            "--mode",
-            "rx",
-            "--duration",
-            "60",
-        ],
+        "fixture": [TOOLS / "macos_suspicious_fixture.py", "--mode", "rx", "--duration", "60"],
         "finding": "executable_region_anomaly",
     },
     "linux": {
@@ -117,9 +111,7 @@ def _stop(process: Optional["subprocess.Popen[Any]"]) -> None:
 
 def _tail(path: Path, lines: int = 10) -> str:
     try:
-        return "\n".join(
-            path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:]
-        )
+        return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
     except OSError:
         return ""
 
@@ -164,16 +156,11 @@ class Demo:
                         sys.executable,
                         "-u",
                         str(TOOLS / "reference_receiver.py"),
-                        "--database",
-                        str(self.workspace / "receiver.sqlite3"),
-                        "--listen",
-                        "127.0.0.1",
-                        "--port",
-                        str(self.port),
-                        "--token-env",
-                        ENDPOINT_TOKEN_ENV,
-                        "--operator-token-env",
-                        OPERATOR_TOKEN_ENV,
+                        "--database", str(self.workspace / "receiver.sqlite3"),
+                        "--listen", "127.0.0.1",
+                        "--port", str(self.port),
+                        "--token-env", ENDPOINT_TOKEN_ENV,
+                        "--operator-token-env", OPERATOR_TOKEN_ENV,
                         "--allow-insecure-http",
                     ],
                     stdin=subprocess.DEVNULL,
@@ -230,13 +217,10 @@ class Demo:
             self.collector = subprocess.Popen(
                 [
                     str(self.arguments.collector),
-                    "--pid",
-                    str(pid),
-                    "--interval-ms",
-                    "1000",
+                    "--pid", str(pid),
+                    "--interval-ms", "1000",
                     "--quiet",
-                    "--log",
-                    str(self.log_path),
+                    "--log", str(self.log_path),
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=output,
@@ -272,16 +256,11 @@ class Demo:
             [
                 sys.executable,
                 str(TOOLS / "telemetry_shipper.py"),
-                "--log",
-                str(self.log_path),
-                "--spool",
-                str(spool),
-                "--endpoint",
-                f"http://127.0.0.1:{self.port}",
-                "--collector-id",
-                COLLECTOR_ID,
-                "--token-env",
-                ENDPOINT_TOKEN_ENV,
+                "--log", str(self.log_path),
+                "--spool", str(spool),
+                "--endpoint", f"http://127.0.0.1:{self.port}",
+                "--collector-id", COLLECTOR_ID,
+                "--token-env", ENDPOINT_TOKEN_ENV,
                 "--allow-insecure-http",
                 "--once",
             ],
@@ -337,9 +316,7 @@ class Demo:
         self.step("starting reference receiver with fresh endpoint and operator tokens")
         self.start_receiver()
 
-        self.step(
-            "starting harmless suspicious fixture (anonymous executable mapping, never executed)"
-        )
+        self.step("starting harmless suspicious fixture (anonymous executable mapping, never executed)")
         identity = self.start_fixture()
 
         self.step(
@@ -358,16 +335,12 @@ class Demo:
             for line in self.log_path.read_text(encoding="utf-8").splitlines()
             if line
         ]
-        findings = [
-            event for event in events if event.get("event") == platform["finding"]
-        ]
+        findings = [event for event in events if event.get("event") == platform["finding"]]
         if not findings:
             raise DemoError(f"collector did not report {platform['finding']}")
 
         session_id = cycle["session_id"]
-        status, session = _http(
-            self.port, f"/v1/sessions/{session_id}", self.endpoint_token
-        )
+        status, session = _http(self.port, f"/v1/sessions/{session_id}", self.endpoint_token)
         if status != 200:
             raise DemoError(f"session lookup failed with HTTP {status}: {session}")
         if session.get("last_event_seq") != events[-1]["seq"]:
@@ -378,9 +351,7 @@ class Demo:
         decisions_path = f"/v1/sessions/{session_id}/decisions"
         refused, _ = _http(self.port, decisions_path, self.endpoint_token)
         if refused != 403:
-            raise DemoError(
-                f"endpoint token was not refused on an operator route ({refused})"
-            )
+            raise DemoError(f"endpoint token was not refused on an operator route ({refused})")
         status, decisions = _http(self.port, decisions_path, self.operator_token)
         if status != 200:
             raise DemoError(f"operator decision lookup failed with HTTP {status}")
@@ -388,20 +359,15 @@ class Demo:
         severities = collections.Counter(event.get("severity") for event in events)
         ordered = sorted(
             severities,
-            key=lambda name: (
-                SEVERITY_ORDER.index(name) if name in SEVERITY_ORDER else 99
-            ),
+            key=lambda name: SEVERITY_ORDER.index(name) if name in SEVERITY_ORDER else 99,
         )
         first = findings[0]
         details = first.get("details", {})
 
         print()
         print("Summary")
-        print(
-            f"  events logged      {len(events)} ("
-            + ", ".join(f"{name}={severities[name]}" for name in ordered)
-            + ")"
-        )
+        print(f"  events logged      {len(events)} ("
+              + ", ".join(f"{name}={severities[name]}" for name in ordered) + ")")
         print(
             f"  suspicious finding {first['severity']} {first['event']} pid={first['pid']}"
             f" address={details.get('address')} anonymous={details.get('anonymous')}"
@@ -416,9 +382,7 @@ class Demo:
             f" last_event_seq={session['last_event_seq']}"
             f" heartbeat_seq={session['last_heartbeat_seq']}"
         )
-        print(
-            f"  anchor             chain_head {session['chain_head'][:16]}... matches local log"
-        )
+        print(f"  anchor             chain_head {session['chain_head'][:16]}... matches local log")
         print(
             f"  operator route     endpoint token refused (403); operator token sees "
             f"{len(decisions.get('decisions', []))} correlation decision(s)"
@@ -453,9 +417,7 @@ def _parse_arguments() -> argparse.Namespace:
     if not 1.0 <= arguments.duration <= 20.0:
         parser.error("--duration must be between 1 and 20 seconds")
     arguments.collector = arguments.collector.resolve()
-    if not arguments.collector.is_file() or not os.access(
-        str(arguments.collector), os.X_OK
-    ):
+    if not arguments.collector.is_file() or not os.access(str(arguments.collector), os.X_OK):
         parser.error(f"collector is not an executable file: {arguments.collector}")
     return arguments
 

@@ -9,12 +9,8 @@ import sqlite3
 import time
 from typing import Any, Iterable
 
-from transport_common import (
-    ProtocolError,
-    VerifiedRecord,
-    canonical_json,
-    require_integer,
-)
+from transport_common import ProtocolError, VerifiedRecord, canonical_json, require_integer
+
 
 RULE_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]{2,63}$")
 RULE_MODES = frozenset({"audit_only", "active"})
@@ -35,7 +31,8 @@ class CorrelationEngine:
 
     @staticmethod
     def initialize(connection: sqlite3.Connection) -> None:
-        connection.executescript("""
+        connection.executescript(
+            """
             CREATE TABLE IF NOT EXISTS correlation_events (
                 event_id TEXT PRIMARY KEY,
                 session_id TEXT NOT NULL,
@@ -99,7 +96,8 @@ class CorrelationEngine:
                 details_json BLOB NOT NULL,
                 created_at_ms INTEGER NOT NULL
             );
-            """)
+            """
+        )
 
     @staticmethod
     def _validated_definition(definition: dict[str, Any]) -> dict[str, Any]:
@@ -282,7 +280,7 @@ class CorrelationEngine:
         connection.execute(
             """
             UPDATE correlation_rule_versions SET mode = 'active'
-            WHERE rule_id = ? AND version = ?
+             WHERE rule_id = ? AND version = ?
             """,
             (rule_id, status["version"]),
         )
@@ -311,7 +309,7 @@ class CorrelationEngine:
         target = connection.execute(
             """
             SELECT 1 FROM correlation_rule_versions
-            WHERE rule_id = ? AND version = ?
+             WHERE rule_id = ? AND version = ?
             """,
             (rule_id, target_version),
         ).fetchone()
@@ -322,8 +320,8 @@ class CorrelationEngine:
         connection.execute(
             """
             UPDATE correlation_rule_heads
-                SET current_version = ?, updated_at_ms = ?
-            WHERE rule_id = ?
+               SET current_version = ?, updated_at_ms = ?
+             WHERE rule_id = ?
             """,
             (target_version, now, rule_id),
         )
@@ -343,7 +341,7 @@ class CorrelationEngine:
             """
             SELECT v.* FROM correlation_rule_heads AS h
             JOIN correlation_rule_versions AS v
-            ON v.rule_id = h.rule_id AND v.version = h.current_version
+              ON v.rule_id = h.rule_id AND v.version = h.current_version
             WHERE h.rule_id = ?
             """,
             (rule_id,),
@@ -353,12 +351,12 @@ class CorrelationEngine:
         metrics = connection.execute(
             """
             SELECT COUNT(*) AS decisions,
-                    COALESCE(SUM(CASE WHEN f.false_positive = 1 THEN 1 ELSE 0 END), 0)
-                        AS false_positives,
-                    COUNT(f.decision_id) AS reviewed
-            FROM correlation_decisions AS d
-            LEFT JOIN correlation_feedback AS f USING (decision_id)
-            WHERE d.rule_id = ? AND d.rule_version = ?
+                   COALESCE(SUM(CASE WHEN f.false_positive = 1 THEN 1 ELSE 0 END), 0)
+                       AS false_positives,
+                   COUNT(f.decision_id) AS reviewed
+              FROM correlation_decisions AS d
+              LEFT JOIN correlation_feedback AS f USING (decision_id)
+             WHERE d.rule_id = ? AND d.rule_version = ?
             """,
             (rule_id, row["version"]),
         ).fetchone()
@@ -378,12 +376,14 @@ class CorrelationEngine:
 
     @staticmethod
     def _active_rules(connection: sqlite3.Connection) -> Iterable[sqlite3.Row]:
-        return connection.execute("""
+        return connection.execute(
+            """
             SELECT v.* FROM correlation_rule_heads AS h
             JOIN correlation_rule_versions AS v
-            ON v.rule_id = h.rule_id AND v.version = h.current_version
+              ON v.rule_id = h.rule_id AND v.version = h.current_version
             ORDER BY v.rule_id
-            """).fetchall()
+            """
+        ).fetchall()
 
     @classmethod
     def retain_and_correlate(
@@ -445,8 +445,8 @@ class CorrelationEngine:
                 event = connection.execute(
                     """
                     SELECT event_id FROM correlation_events
-                    WHERE session_id = ? AND event_name = ? AND event_seq >= ?
-                    ORDER BY event_seq DESC LIMIT 1
+                     WHERE session_id = ? AND event_name = ? AND event_seq >= ?
+                     ORDER BY event_seq DESC LIMIT 1
                     """,
                     (session["session_id"], event_name, minimum_sequence),
                 ).fetchone()
@@ -491,13 +491,11 @@ class CorrelationEngine:
         return created
 
     @staticmethod
-    def decisions(
-        connection: sqlite3.Connection, session_id: str
-    ) -> list[dict[str, Any]]:
+    def decisions(connection: sqlite3.Connection, session_id: str) -> list[dict[str, Any]]:
         rows = connection.execute(
             """
             SELECT * FROM correlation_decisions
-            WHERE session_id = ? ORDER BY created_at_ms, decision_id
+             WHERE session_id = ? ORDER BY created_at_ms, decision_id
             """,
             (session_id,),
         ).fetchall()

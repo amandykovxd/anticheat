@@ -7,16 +7,16 @@
 Windows game:
 
 1. takes the launch ticket that **your game backend** obtained from the receiver
-		(see [`../backend`](../backend/));
+   (see [`../backend`](../backend/));
 2. starts `anticheat.exe` with `FPlatformProcess::CreateProc`: `--pid <this
-		process> --log <Saved>/Anticheat/events.jsonl --quiet --interval-ms 5000
-		--attestation-challenge … --attestation-nonce … --attestation-session …
-		--require-attestation` (plus `--kernel` / `--require-kernel` for
-		`EAnticheatKernelMode::IfAvailable` / `Required`);
+   process> --log <Saved>/Anticheat/events.jsonl --quiet --interval-ms 5000
+   --attestation-challenge … --attestation-nonce … --attestation-session …
+   --require-attestation` (plus `--kernel` / `--require-kernel` for
+   `EAnticheatKernelMode::IfAvailable` / `Required`);
 3. optionally starts `telemetry_shipper.py` for the same log;
 4. polls the sidecar on the core ticker twice a second and broadcasts
-		`OnStatusChanged`, `OnCollectorExited(ExitCode, Description)` and, for
-		display only, `OnCollectorEvent(EventName, Severity, RawLine)`.
+   `OnStatusChanged`, `OnCollectorExited(ExitCode, Description)` and, for
+   display only, `OnCollectorEvent(EventName, Severity, RawLine)`.
 
 In editor builds and on other platforms `StartSession` returns `false` and the
 status is `Unsupported` (`PLATFORM_WINDOWS && !WITH_EDITOR`).
@@ -31,12 +31,12 @@ contains this plugin plus, from the same tagged build:
 
 ```text
 AnticheatTelemetry/
-	AnticheatTelemetry.uplugin
-	Source/AnticheatTelemetry/...                       the plugin (compiled with your project)
-	Source/ThirdParty/AnticheatTelemetry/Win64/
-		anticheat.exe                                     x64 collector
-		attestation-digest.txt                            its identity for --trusted-collector
-		tools/telemetry_shipper.py, tools/transport_common.py
+  AnticheatTelemetry.uplugin
+  Source/AnticheatTelemetry/...                       the plugin (compiled with your project)
+  Source/ThirdParty/AnticheatTelemetry/Win64/
+    anticheat.exe                                     x64 collector
+    attestation-digest.txt                            its identity for --trusted-collector
+    tools/telemetry_shipper.py, tools/transport_common.py
 ```
 
 The plugin ships as source, so the project must be a C++ project.
@@ -65,14 +65,14 @@ prints a warning and `StartSession` fails with "collector not found".
 // TicketJson comes from your own backend, after the player has logged in.
 void UMyGameInstance::OnTicketReceived(const FString& TicketJson)
 {
-	FAnticheatLaunchTicket Ticket;
-	if (!FAnticheatLaunchTicket::FromJson(TicketJson, Ticket))
-	{
-		return; // tell your backend; do not retry with a made-up ticket
-	}
-	UAnticheatTelemetrySubsystem* Telemetry = GetSubsystem<UAnticheatTelemetrySubsystem>();
-	Telemetry->OnCollectorExited.AddDynamic(this, &UMyGameInstance::HandleCollectorExited);
-	Telemetry->StartSession(Ticket, FAnticheatTelemetryConfig());
+    FAnticheatLaunchTicket Ticket;
+    if (!FAnticheatLaunchTicket::FromJson(TicketJson, Ticket))
+    {
+        return; // tell your backend; do not retry with a made-up ticket
+    }
+    UAnticheatTelemetrySubsystem* Telemetry = GetSubsystem<UAnticheatTelemetrySubsystem>();
+    Telemetry->OnCollectorExited.AddDynamic(this, &UMyGameInstance::HandleCollectorExited);
+    Telemetry->StartSession(Ticket, FAnticheatTelemetryConfig());
 }
 ```
 
@@ -83,10 +83,10 @@ after the receiver's `--attestation-ttl-ms` (five minutes by default).
 ## What the client must not do
 
 - Do not decide anything from the delegates. A modified client can fake them.
-	Your server reads the receiver (`GET /v1/sessions/{session_id}`) and applies
-	your policy.
+  Your server reads the receiver (`GET /v1/sessions/{session_id}`) and applies
+  your policy.
 - Do not put tokens in the package. The optional shipper reads
-	`AC_RECEIVER_TOKEN` from the environment the game inherits from its launcher.
+  `AC_RECEIVER_TOKEN` from the environment the game inherits from its launcher.
 
 ## Not verified
 

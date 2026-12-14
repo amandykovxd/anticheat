@@ -17,6 +17,7 @@ import sys
 import time
 from dataclasses import dataclass
 
+
 PROT_READ = mmap.PROT_READ
 PROT_WRITE = mmap.PROT_WRITE
 PROT_EXEC = mmap.PROT_EXEC
@@ -104,10 +105,7 @@ def main() -> int:
     try:
         fixture = _allocate(arguments.mode)
     except OSError as error:
-        print(
-            f"unable to create {arguments.mode} fixture mapping: {error}",
-            file=sys.stderr,
-        )
+        print(f"unable to create {arguments.mode} fixture mapping: {error}", file=sys.stderr)
         return 1
     stop_requested = False
 
@@ -133,9 +131,13 @@ def main() -> int:
         flush=True,
     )
 
-    deadline = time.monotonic() + arguments.duration if arguments.duration > 0 else None
+    deadline = (
+        time.monotonic() + arguments.duration if arguments.duration > 0 else None
+    )
     try:
-        while not stop_requested and (deadline is None or time.monotonic() < deadline):
+        while not stop_requested and (
+            deadline is None or time.monotonic() < deadline
+        ):
             time.sleep(0.1)
     finally:
         if fixture.mode == "rx":

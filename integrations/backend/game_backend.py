@@ -8,16 +8,16 @@ Your game backend, not the game client, owns the telemetry session:
 
 1. A player who is already authenticated by your backend asks to join a match.
 2. The backend asks the receiver for a one-time attestation challenge
-    (POST /v1/attestations/challenges, endpoint credential). The receiver
-    returns challenge_id, nonce and a reserved server session_id.
+   (POST /v1/attestations/challenges, endpoint credential). The receiver
+   returns challenge_id, nonce and a reserved server session_id.
 3. The backend records session_id against the player and match, and hands
-    the three values to the client as a "launch ticket".
+   the three values to the client as a "launch ticket".
 4. The client starts anticheat.exe with --attestation-challenge,
-    --attestation-nonce, --attestation-session and --require-attestation. The
-    shipper registers the session under the reserved session_id.
+   --attestation-nonce, --attestation-session and --require-attestation. The
+   shipper registers the session under the reserved session_id.
 5. The backend reads GET /v1/sessions/{session_id} (endpoint credential) and,
-    for audit-only correlation decisions, GET /v1/sessions/{session_id}/decisions
-    (operator credential), and decides server-side what to do.
+   for audit-only correlation decisions, GET /v1/sessions/{session_id}/decisions
+   (operator credential), and decides server-side what to do.
 
 The receiver issues challenges only for collector IDs registered with
 --trusted-collector (release digests from anticheat.exe
