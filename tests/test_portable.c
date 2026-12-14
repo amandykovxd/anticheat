@@ -1484,6 +1484,8 @@ static bool ac_test_simulate_loader(
     if (mapped->bytes == NULL) {
         return false;
     }
+#define AC_TEST_FITS(offset, width) ((uint64_t)(offset) + (width) <= (uint64_t)mapped->size)
+
     memcpy(mapped->bytes, image->data, image->size_of_headers);
     for (index = 0; index < image->section_count; ++index) {
         const AcPeSection *section = &image->sections[index];
@@ -1491,25 +1493,43 @@ static bool ac_test_simulate_loader(
             ? section->raw_size
             : section->virtual_size;
 
+        if (!AC_TEST_FITS(section->virtual_address, copy) ||
+            (uint64_t)section->raw_offset + copy > image->size) {
+            goto fail;
+        }
         memcpy(mapped->bytes + section->virtual_address, image->data + section->raw_offset, copy);
     }
 
     if (reloc->rva != 0) {
-        uint32_t cursor = reloc->rva;
+        uint64_t cursor = reloc->rva;
+        const uint64_t limit = (uint64_t)reloc->rva + reloc->size;
 
-        while (cursor + 8u <= reloc->rva + reloc->size) {
-            const uint32_t page = ac_test_get32(mapped->bytes, cursor);
-            const uint32_t block = ac_test_get32(mapped->bytes, cursor + 4u);
-            uint32_t entry;
+        if (limit > mapped->size) {
+            goto fail;
+        }
+        while (cursor + 8u <= limit) {
+            const uint32_t page = ac_test_get32(mapped->bytes, (size_t)cursor);
+            const uint32_t block = ac_test_get32(mapped->bytes, (size_t)cursor + 4u);
+            uint64_t entry;
 
+            if (block < 8u || cursor + block > limit) {
+                goto fail;
+            }
             for (entry = cursor + 8u; entry + 2u <= cursor + block; entry += 2u) {
-                const uint16_t value = (uint16_t)(mapped->bytes[entry] | (mapped->bytes[entry + 1u] << 8));
+                const uint16_t value = (uint16_t)(
+                    mapped->bytes[entry] | (mapped->bytes[entry + 1u] << 8));
                 const uint32_t target = page + (value & 0x0fffu);
 
                 if ((value >> 12) == 10u) {
+                    if (!AC_TEST_FITS(target, 8u)) {
+                        goto fail;
+                    }
                     ac_test_put64(mapped->bytes, target,
                                   ac_test_get64(mapped->bytes, target) + (uint64_t)delta);
                 } else if ((value >> 12) == 3u) {
+                    if (!AC_TEST_FITS(target, 4u)) {
+                        goto fail;
+                    }
                     ac_test_put32(mapped->bytes, target,
                                   ac_test_get32(mapped->bytes, target) + (uint32_t)delta);
                 }
@@ -1520,6 +1540,9 @@ static bool ac_test_simulate_loader(
 
     /* Bind imports to addresses in some other module. */
     for (slot = 0; iat->rva != 0 && slot + pointer <= iat->size; slot += pointer) {
+        if (!AC_TEST_FITS((uint64_t)iat->rva + slot, pointer)) {
+            goto fail;
+        }
         if (image->is_64bit) {
             ac_test_put64(mapped->bytes, iat->rva + slot, 0x7ffb00001000ull + slot);
         } else {
@@ -1527,19 +1550,28 @@ static bool ac_test_simulate_loader(
         }
     }
 
-    for (slot = 0; slot < metadata->slot_count; ++slot) {
+    for (slot = 0; slot < metadata->slot_count && slot < AC_PE_MAX_LOADER_SLOTS; ++slot) {
         const AcPeLoaderSlot *loader_slot = &metadata->slots[slot];
         const uint64_t value = loader_slot->function_pointer
             ? 0x7ffb00002000ull + slot
             : 0x5a5a5a5a5a5a5a5aull;
 
+        if (!AC_TEST_FITS(loader_slot->rva, loader_slot->width)) {
+            goto fail;
+        }
         if (loader_slot->width == 8u) {
             ac_test_put64(mapped->bytes, loader_slot->rva, value);
         } else {
             ac_test_put32(mapped->bytes, loader_slot->rva, (uint32_t)value);
         }
     }
+#undef AC_TEST_FITS
     return true;
+
+fail:
+    free(mapped->bytes);
+    mapped->bytes = NULL;
+    return false;
 }
 
 /* Runs the collector's comparison over every executable section and control
