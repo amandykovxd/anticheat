@@ -140,7 +140,13 @@ task. Thanks to everyone who has contributed, including outside contributors
 [@kartikbhai23](https://github.com/kartikbhai23) ([#80](https://github.com/amandykovxd/anticheat/pull/80), Docker Compose receiver) and
 [@Bloemenstraat](https://github.com/Bloemenstraat) ([#88](https://github.com/amandykovxd/anticheat/pull/88), `.editorconfig`):
 
-[![Contributors](https://contrib.rocks/image?repo=amandykovxd/anticheat)](https://github.com/amandykovxd/anticheat/graphs/contributors)
+<p>
+  <a href="https://github.com/amandykovxd"><img src="https://github.com/amandykovxd.png?size=120" width="60" height="60" alt="@amandykovxd" title="@amandykovxd"></a>
+  <a href="https://github.com/kartikbhai23"><img src="https://github.com/kartikbhai23.png?size=120" width="60" height="60" alt="@kartikbhai23" title="@kartikbhai23"></a>
+  <a href="https://github.com/Bloemenstraat"><img src="https://github.com/Bloemenstraat.png?size=120" width="60" height="60" alt="@Bloemenstraat" title="@Bloemenstraat"></a>
+</p>
+
+[All contributors](https://github.com/amandykovxd/anticheat/graphs/contributors)
 
 Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 MIT licensed; see [LICENSE](LICENSE).
