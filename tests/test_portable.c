@@ -1471,9 +1471,16 @@ static bool ac_test_simulate_loader(
     uint16_t index;
     uint32_t slot;
 
+    mapped->bytes = NULL;
+    /* The simulator trusts its fixtures' layout; bound it anyway. */
+    if (image->size_of_image == 0 || image->size_of_image > AC_TEST_MAX_FIXTURE_BYTES ||
+        image->size_of_headers > image->size_of_image ||
+        image->size_of_headers > image->size) {
+        return false;
+    }
     mapped->size = image->size_of_image;
     mapped->base = base;
-    mapped->bytes = (uint8_t *)calloc(1u, image->size_of_image);
+    mapped->bytes = (uint8_t *)calloc(1u, mapped->size);
     if (mapped->bytes == NULL) {
         return false;
     }
