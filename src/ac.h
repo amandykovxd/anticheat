@@ -130,12 +130,17 @@ typedef struct AcPolicy {
     size_t dispatch_watch_count;
 } AcPolicy;
 
+/* One compared range: an executable section, or a read-only control table
+   (exception directory, SafeSEH, CFG, EH continuation or TLS callbacks).
+   `name` is the section the range starts in. */
 typedef struct AcIntegritySection {
     char name[AC_PE_SECTION_NAME_SIZE];
     uint32_t rva;
     uint32_t size;
     uint32_t block_count;
     uint8_t *block_hashes;
+    AcPeTableKind table;
+    uint32_t entry_size;
 } AcIntegritySection;
 
 typedef struct AcIntegrityBaseline {
@@ -158,6 +163,10 @@ typedef struct AcIntegrityBaseline {
     AcIntegritySection *sections;
     size_t section_count;
     AcPeMask mask;
+    /* Load config, TLS and exception metadata from the file, and the
+       relocated on-disk value of each loader-written function pointer. */
+    AcPeRuntimeMetadata runtime;
+    uint64_t slot_expected[AC_PE_MAX_LOADER_SLOTS];
     uint8_t file_sha256[AC_SHA256_DIGEST_SIZE];
     bool is_64bit;
     bool ready;
@@ -198,6 +207,9 @@ typedef struct AcScanStats {
     size_t integrity_modules_partial;
     size_t integrity_modules_skipped;
     size_t integrity_file_changes;
+    size_t integrity_hotpatches;
+    size_t integrity_guard_slots_checked;
+    size_t integrity_guard_hooks;
     size_t dispatch_slots_checked;
     size_t dispatch_targets_suspicious;
     size_t dispatch_targets_unavailable;
