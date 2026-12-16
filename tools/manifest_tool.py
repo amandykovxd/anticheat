@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence, Union
+from datetime import datetime, timezone
 
 
 MANIFEST_HEADER = "ac-manifest-v2"
@@ -410,24 +411,19 @@ def sign_manifest(body: bytes, seed: bytes) -> bytes:
     return body + trailer.encode("ascii")
 
 
-def parse_and_verify(
-    data: bytes,
-    public_keys: Iterable[bytes],
-    *,
-    now: int,
-    minimum_sequence: int = 0,
-) -> SignedManifest:
-    """Mirror of ac_manifest_envelope_verify in src/manifest_envelope.c."""
-    keys = {key_id(key): key for key in public_keys}
+def _split_envelope(data: bytes) -> tuple[bytes, str, bytes]:
     if not data or len(data) > MAX_MANIFEST_BYTES or not data.endswith(b"\n"):
         raise ManifestError("malformed", "manifest must be non-empty and end with LF")
     if b"\r" in data or b"\x00" in data:
         raise ManifestError("malformed", "manifest must use LF line endings only")
+
     split = data.rfind(b"\n", 0, len(data) - 1) + 1
     if split == 0:
         raise ManifestError("malformed", "manifest has no signature line")
+
     body, trailer = data[:split], data[split:-1]
     fields = trailer.split(b" ")
+
     if (
         len(fields) != 4
         or fields[0] != b"signature"
@@ -436,26 +432,32 @@ def parse_and_verify(
         or SIGNATURE_RE.fullmatch(fields[3].decode("ascii", "replace")) is None
     ):
         raise ManifestError("malformed", "malformed signature line")
-    signer = fields[2].decode("ascii")
-    public_key = keys.get(signer)
-    if public_key is None:
-        raise ManifestError("unknown_key", f"manifest key {signer} is not trusted")
-    if not ed25519_verify(public_key, SIGNATURE_CONTEXT + body, bytes.fromhex(fields[3].decode("ascii"))):
-        raise ManifestError("bad_signature", "manifest signature is invalid")
 
+    signer = fields[2].decode("ascii")
+    signature = bytes.fromhex(fields[3].decode("ascii"))
+
+    return body, signer, signature
+
+
+def _parse_body(body: bytes, signer: str, sha: str) -> SignedManifest:
     try:
         lines = body.decode("utf-8").split("\n")[:-1]
     except UnicodeDecodeError as error:
         raise ManifestError("malformed", "manifest is not UTF-8") from error
+
     prefixes = ("application", "build-id", "sequence", "not-before", "not-after")
+
     if len(lines) < 7 or lines[0] != MANIFEST_HEADER:
         raise ManifestError("malformed", "missing ac-manifest-v2 header")
+
     values: list[str] = []
+
     for prefix, line in zip(prefixes, lines[1:6]):
         parts = line.split(" ")
         if len(parts) != 2 or parts[0] != prefix:
             raise ManifestError("malformed", f"expected {prefix} field")
         values.append(parts[1])
+
     entries: list[AnyEntry] = []
     for line in lines[6:]:
         entries.append(parse_entry_line(line))
@@ -464,15 +466,10 @@ def parse_and_verify(
     sequence = _parse_decimal(values[2], "sequence", MAX_SEQUENCE)
     not_before = _parse_decimal(values[3], "not-before", MAX_TIMESTAMP)
     not_after = _parse_decimal(values[4], "not-after", MAX_TIMESTAMP)
-    # Re-rendering proves the body is in the single canonical form.
+
     if render_body(application, build_id, sequence, not_before, not_after, entries) != body:
         raise ManifestError("malformed", "manifest body is not canonical")
-    if now < not_before:
-        raise ManifestError("not_yet_valid", "manifest is not yet valid")
-    if now >= not_after:
-        raise ManifestError("expired", "manifest has expired")
-    if sequence < minimum_sequence:
-        raise ManifestError("rollback", "manifest sequence is below the accepted minimum")
+
     return SignedManifest(
         application,
         build_id,
@@ -481,8 +478,40 @@ def parse_and_verify(
         not_after,
         signer,
         tuple(entries),
-        hashlib.sha256(data).hexdigest(),
+        sha,
     )
+
+
+def parse_and_verify(
+    data: bytes,
+    public_keys: Iterable[bytes],
+    *,
+    now: int,
+    minimum_sequence: int = 0,
+) -> SignedManifest:
+    """Mirror of ac_manifest_envelope_verify in src/manifest_envelope.c."""
+
+    body, signer, signature = _split_envelope(data)
+
+    keys = {key_id(key): key for key in public_keys}
+    public_key = keys.get(signer)
+
+    if public_key is None:
+        raise ManifestError("unknown_key", f"manifest key {signer} is not trusted")
+
+    if not ed25519_verify(public_key, SIGNATURE_CONTEXT + body, signature):
+        raise ManifestError("bad_signature", "manifest signature is invalid")
+
+    manifest = _parse_body(body, signer, hashlib.sha256(data).hexdigest())
+
+    if now < manifest.not_before:
+        raise ManifestError("not_yet_valid", "manifest is not yet valid")
+    if now >= manifest.not_after:
+        raise ManifestError("expired", "manifest has expired")
+    if manifest.sequence < minimum_sequence:
+        raise ManifestError("rollback", "manifest sequence is below the accepted minimum")
+
+    return manifest
 
 
 def read_entries(path: Path) -> list[AnyEntry]:
@@ -508,6 +537,92 @@ def read_entries(path: Path) -> list[AnyEntry]:
             ManifestEntry(entry.kind, entry.sha256.lower(), entry.file_name, entry.size, entry.path)
         )
     return entries
+
+
+def format_table(rows: list[list[str]]) -> str:
+    widths = [
+        max(len(str(row[i])) for row in rows)
+        for i in range(len(rows[0]))
+    ]
+
+    return "\n".join(
+        "  ".join(f"{str(value):<{widths[i]}}" for i, value in enumerate(row))
+        for row in rows
+    )
+
+
+def manifest_to_json(manifest: SignedManifest, signature_state: str) -> dict:
+    json_entries = []
+
+    for entry in manifest.entries:
+        json_entry = {}
+        for key, value in vars(entry).items():
+            if value != None:
+                json_entry[key] = value
+        json_entries.append(json_entry)
+
+    manifest_json = manifest.summary()
+    manifest_json["entries"] = json_entries
+    manifest_json["signature"] = signature_state
+
+    return json.dumps(manifest_json, indent=4)
+
+
+def manifest_to_table(manifest: SignedManifest, signature_state: str) -> bytes:
+    if APPLICATION_RE.fullmatch(manifest.application) is None:
+        raise ManifestError("malformed", "application must match [A-Za-z0-9._-]{1,64}")
+    if SHA256_RE.fullmatch(manifest.build_id) is None:
+        raise ManifestError("malformed", "build-id must be lowercase SHA-256")
+    if not 1 <= manifest.sequence <= MAX_SEQUENCE:
+        raise ManifestError("malformed", "sequence must be between 1 and 2^63-1")
+    if not 0 <= manifest.not_before < manifest.not_after <= MAX_TIMESTAMP:
+        raise ManifestError("malformed", "validity window must satisfy not-before < not-after")
+    _validate_entries(manifest.entries)
+
+    lines = [
+        MANIFEST_HEADER,
+        f"application\t{manifest.application}",
+        f"build-id\t{manifest.build_id}",
+        f"sequence\t{manifest.sequence}",
+        f"not-before\t{manifest.not_before} {datetime.fromtimestamp(manifest.not_before, timezone.utc).strftime('(%Y-%m-%dT%H:%M:%SZ)')}",
+        f"not-after\t{manifest.not_after} {datetime.fromtimestamp(manifest.not_after, timezone.utc).strftime('(%Y-%m-%dT%H:%M:%SZ)')}",
+        f"key-id\t{manifest.key_id}",
+    ]
+    table = [
+        ["KIND", "SHA-256 / SIGNER", "SIZE", "NAME"],
+    ]
+    table.extend([entry.kind, entry.sha256, entry.size if entry.size else '-', entry.file_name] for entry in manifest.entries)
+
+    return ("\n".join(lines) + "\n\n" + format_table(table) + "\n\n" + f"signature: {signature_state}")
+
+
+def show_manifest(arguments: argparse.Namespace):
+    return_value = 0
+    data = arguments.manifest.read_bytes()
+    body, signer, _ = _split_envelope(data)
+    manifest = _parse_body(body, signer, hashlib.sha256(data).hexdigest())
+
+    signature_state = "NOT VERIFIED (pass --trusted-key to check it)"
+    if arguments.trusted_key:
+        try:
+            parse_and_verify(
+                data,
+                arguments.trusted_key,
+                now=time.time()
+            )
+            signature_state = "VALID"
+        except ManifestError as err:
+            return_value = 1
+            signature_state = "NOT VALID"
+
+    if arguments.json:
+        output = manifest_to_json(manifest, signature_state)
+    else:
+        output = manifest_to_table(manifest, signature_state)
+
+    print(output)
+
+    return return_value
 
 
 def _file_sha256(path: Path) -> str:
@@ -659,6 +774,8 @@ def _command_key_id(arguments: argparse.Namespace) -> int:
     print(key_id(arguments.public_key))
     return 0
 
+def _command_show(arguments: argparse.Namespace) -> int:
+    return show_manifest(arguments)
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -702,6 +819,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     identify = commands.add_parser("key-id", help="print the key identifier")
     identify.add_argument("--public-key", type=_public_key_argument, required=True)
     identify.set_defaults(handler=_command_key_id)
+
+    show = commands.add_parser("show", help="show somethings")
+    show.add_argument("manifest", type=Path)
+    show.add_argument("--json", action="store_true")
+    show.add_argument(
+        "--trusted-key", type=_public_key_argument, action="append"
+    )
+    show.set_defaults(handler=_command_show)
 
     arguments = parser.parse_args(argv)
     if arguments.command == "sign" and arguments.with_size and arguments.root is None:
