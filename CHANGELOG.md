@@ -49,7 +49,8 @@ that made the change.
   `authenticode_status`. A `module` entry for the same file still wins.
   `tools/manifest_tool.py` signs the new lines and the shared entry-grammar
   fixture covers them in C and Python. Manifests without publisher entries
-  are unchanged; catalog signatures are not checked yet.
+  are unchanged; catalog signatures are not checked yet
+  ([#98](https://github.com/amandykovxd/anticheat/pull/98)).
 - **Module integrity covers control-flow tables, guard pointers and hot
   patches** (closes [#13](https://github.com/amandykovxd/anticheat/issues/13)).
   The collector now also compares, after relocation, the exception
