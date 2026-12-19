@@ -310,6 +310,90 @@ static bool ac_envelope_entry_tail(
     return true;
 }
 
+/*
+ * "subject:" value: 1 to 255 bytes of UTF-8 without bytes 0x00-0x20 or 0x7f,
+ * in which '%' only starts "%20" (a space) or "%25" (a percent sign), so
+ * the encoding of every name is unique. Decodes into `subject_out`.
+ */
+static bool ac_envelope_subject(
+    const char *text,
+    size_t length,
+    char subject_out[AC_MANIFEST_ENVELOPE_SUBJECT_SIZE])
+{
+    size_t index = 0;
+    size_t written = 0;
+
+    if (length == 0 || length >= AC_MANIFEST_ENVELOPE_SUBJECT_SIZE ||
+        !ac_envelope_valid_utf8((const uint8_t *)text, length)) {
+        return false;
+    }
+    while (index < length) {
+        const uint8_t value = (uint8_t)text[index];
+
+        if (value <= 0x20u || value == 0x7fu) {
+            return false;
+        }
+        if (value == '%') {
+            if (length - index < 3u || text[index + 1u] != '2' ||
+                (text[index + 2u] != '0' && text[index + 2u] != '5')) {
+                return false;
+            }
+            subject_out[written++] = text[index + 2u] == '0' ? ' ' : '%';
+            index += 3u;
+        } else {
+            subject_out[written++] = (char)value;
+            ++index;
+        }
+    }
+    subject_out[written] = '\0';
+    return true;
+}
+
+/* Parses "<signer> <name-pattern>" after "publisher ". */
+static bool ac_envelope_publisher_tail(
+    const char *text,
+    size_t length,
+    AcManifestEnvelopeEntry *entry)
+{
+    static const char sha256_prefix[] = "sha256:";
+    static const char subject_prefix[] = "subject:";
+    const char *const end = text + length;
+    const char *cursor = text;
+    const char *signer;
+    const char *pattern;
+    const char *value;
+    size_t signer_length;
+    size_t pattern_length;
+    size_t value_length;
+
+    if (!ac_envelope_next_token(&cursor, end, &signer, &signer_length) ||
+        cursor == end ||
+        !ac_envelope_next_token(&cursor, end, &pattern, &pattern_length) ||
+        pattern + pattern_length != end ||
+        !ac_envelope_file_name(pattern, pattern_length)) {
+        return false;
+    }
+    if (ac_envelope_attribute(
+            signer, signer_length, sha256_prefix, &value, &value_length)) {
+        if (value_length != AC_SHA256_HEX_SIZE - 1u ||
+            !ac_envelope_lower_hex(value, AC_SHA256_DIGEST_SIZE, entry->sha256)) {
+            return false;
+        }
+        entry->signer_kind = AC_MANIFEST_SIGNER_SHA256;
+    } else if (ac_envelope_attribute(
+                   signer, signer_length, subject_prefix, &value, &value_length)) {
+        if (!ac_envelope_subject(value, value_length, entry->subject)) {
+            return false;
+        }
+        entry->signer_kind = AC_MANIFEST_SIGNER_SUBJECT;
+    } else {
+        return false;
+    }
+    memcpy(entry->file_name, pattern, pattern_length);
+    entry->file_name[pattern_length] = '\0';
+    return true;
+}
+
 bool ac_manifest_envelope_parse_entry(
     const char *text,
     size_t length,
@@ -337,6 +421,13 @@ bool ac_manifest_envelope_parse_entry(
         entry.kind = AC_MANIFEST_ENVELOPE_MODULE;
     } else if (kind_length == 6u && memcmp(text, "driver", 6u) == 0) {
         entry.kind = AC_MANIFEST_ENVELOPE_DRIVER;
+    } else if (kind_length == 9u && memcmp(text, "publisher", 9u) == 0) {
+        entry.kind = AC_MANIFEST_ENVELOPE_PUBLISHER;
+        if (!ac_envelope_publisher_tail(first_space + 1u, length - 10u, &entry)) {
+            return false;
+        }
+        *entry_out = entry;
+        return true;
     } else {
         return false;
     }
@@ -349,6 +440,99 @@ bool ac_manifest_envelope_parse_entry(
     }
     *entry_out = entry;
     return true;
+}
+
+/* ASCII case folding, as the collector compares file names. */
+static char ac_envelope_fold(char value)
+{
+    return value >= 'A' && value <= 'Z' ? (char)(value - 'A' + 'a') : value;
+}
+
+/* The character after the one `text` points at (UTF-8, NUL-bounded). */
+static const char *ac_envelope_next_character(const char *text)
+{
+    const uint8_t lead = (uint8_t)*text;
+    size_t step = 1u;
+    size_t index = 1u;
+
+    if ((lead & 0xe0u) == 0xc0u) {
+        step = 2u;
+    } else if ((lead & 0xf0u) == 0xe0u) {
+        step = 3u;
+    } else if ((lead & 0xf8u) == 0xf0u) {
+        step = 4u;
+    }
+    while (index < step && text[index] != '\0') {
+        ++index;
+    }
+    return text + index;
+}
+
+/*
+ * Iterative wildcard match with single-star backtracking: on a mismatch the
+ * last '*' absorbs one more character of the name. Runs in O(pattern * name)
+ * time without recursion.
+ */
+bool ac_manifest_pattern_match(const char *pattern, const char *name)
+{
+    const char *star = NULL;
+    const char *resume = NULL;
+
+    if (pattern == NULL || name == NULL) {
+        return false;
+    }
+    while (*name != '\0') {
+        if (*pattern == '*') {
+            star = pattern++;
+            resume = name;
+            continue;
+        }
+        if (*pattern == '?') {
+            name = ac_envelope_next_character(name);
+            ++pattern;
+            continue;
+        }
+        if (*pattern != '\0' &&
+            ac_envelope_fold(*pattern) == ac_envelope_fold(*name)) {
+            ++pattern;
+            ++name;
+            continue;
+        }
+        if (star == NULL) {
+            return false;
+        }
+        /* Let the last '*' absorb one more whole character. */
+        resume = ac_envelope_next_character(resume);
+        pattern = star + 1;
+        name = resume;
+    }
+    while (*pattern == '*') {
+        ++pattern;
+    }
+    return *pattern == '\0';
+}
+
+bool ac_manifest_signer_matches(
+    const AcManifestEnvelopeEntry *entry,
+    const AcManifestSigner *signer)
+{
+    if (entry == NULL || signer == NULL ||
+        entry->kind != AC_MANIFEST_ENVELOPE_PUBLISHER) {
+        return false;
+    }
+    switch (entry->signer_kind) {
+    case AC_MANIFEST_SIGNER_SHA256:
+        return memcmp(
+                   entry->sha256,
+                   signer->certificate_sha256,
+                   AC_SHA256_DIGEST_SIZE) == 0;
+    case AC_MANIFEST_SIGNER_SUBJECT:
+        return entry->subject[0] != '\0' &&
+               strcmp(entry->subject, signer->subject) == 0;
+    case AC_MANIFEST_SIGNER_NONE:
+        break;
+    }
+    return false;
 }
 
 static bool ac_envelope_application(const char *text, size_t length)

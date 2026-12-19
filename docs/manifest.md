@@ -92,6 +92,68 @@ attributes directly.
 The events reported for violations are listed in the
 [event schema](event-schema.md).
 
+## Publisher entries
+
+A `publisher` entry accepts any module whose file name matches a pattern
+and that carries a valid embedded Authenticode signature from a given
+signer, so a third-party module update that its vendor signs does not need
+a new manifest:
+
+```text
+publisher sha256:<64-hex-certificate-sha256> vendor_*.dll
+publisher subject:Acme%20Software%20Ltd. acme?.dll
+```
+
+```text
+publisher = "publisher" SP signer SP pattern LF
+signer    = "sha256:" 64 lowercase hex digits
+          / "subject:" subject
+subject   = 1 to 255 bytes of UTF-8 without bytes 0x00-0x20 or 0x7f, where
+            "%20" stands for a space, "%25" for "%", and "%" starts nothing else
+pattern   = a name (as above) in which "*" matches any run of characters
+            and "?" exactly one character
+```
+
+- `sha256:` is the SHA-256 of the leaf signing certificate (its DER
+  encoding). In PowerShell:
+  `(Get-AuthenticodeSignature .\vendor_audio.dll).SignerCertificate.GetCertHashString('SHA256')`.
+  `manifest_tool.py` lowercases it.
+- `subject:` is the certificate's simple display name (usually the subject
+  CN) as `SignerCertificate.GetNameInfo('SimpleName', $false)` shows it,
+  compared exactly and case-sensitively. Any certificate authority trusted on
+  the endpoint can issue a certificate with that name, so prefer `sha256:`,
+  and remember to update the manifest when the vendor renews the certificate.
+- Patterns match the module's file name, never its directory, with ASCII
+  letters compared case-insensitively.
+- Publisher entries apply to modules only. A `module` entry that names the
+  file always wins: the file is then checked against that entry's SHA-256,
+  size and path, and publisher entries are not consulted.
+- One entry per signer and pattern (patterns compare case-insensitively).
+  A manifest without publisher entries is unchanged byte for byte. A
+  collector built before this format rejects a manifest that contains one
+  as `malformed`.
+
+On Windows the collector checks the signature with `WinVerifyTrust` in the
+user-mode collector, never in a kernel callback, without network retrieval
+or revocation checks, after the module's integrity baseline has hashed the
+file. It reopens the file and gives up (`manifest_signature_unverified`) if
+the file's identity (volume, file index, size, write time) differs from the
+one it hashed. Results are cached by that identity, so a module is checked
+once per file version. A module decided by a publisher entry is reported as
+`manifest_publisher_mismatch`, `manifest_publisher_unsigned`,
+`manifest_signature_invalid`, or `manifest_signature_unverified` (see the
+[event schema](event-schema.md)).
+
+Limitations of this first version:
+
+- Only embedded signatures are checked. A module signed through a catalog
+  (most Windows system files) has no embedded signature and is reported as
+  `manifest_publisher_unsigned`; list such modules with `module` entries.
+- The signer is the leaf certificate of the primary signature. Nested
+  signatures and the certificate's issuer are not used.
+- The macOS and Linux collectors do not load deployment manifests, so
+  publisher entries have no effect there.
+
 ## Verification and key rotation
 
 The collector verifies the signature before interpreting the body, then

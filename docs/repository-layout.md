@@ -26,6 +26,7 @@ src/
   manifest.c              pinned or signed module and driver authorization manifest
   manifest.h              manifest parser and match contract
   manifest_envelope.c     portable ac-manifest-v2 signature, validity, and rollback checks
+  authenticode.c          user-mode WinVerifyTrust checks for publisher entries
   ed25519.c               SHA-512 and Ed25519 signature verification
   attestation.c           nonce-bound collector self-measurement
   schedule.c              randomized scan-interval scheduling

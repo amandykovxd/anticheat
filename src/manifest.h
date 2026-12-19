@@ -19,7 +19,15 @@ typedef enum AcManifestMatch {
     AC_MANIFEST_AUTHORIZED = 1,
     AC_MANIFEST_HASH_MISMATCH = 2,
     AC_MANIFEST_SIZE_MISMATCH = 3,
-    AC_MANIFEST_PATH_MISMATCH = 4
+    AC_MANIFEST_PATH_MISMATCH = 4,
+    /* Publisher entries: the module is validly signed by someone else, */
+    AC_MANIFEST_PUBLISHER_MISMATCH = 5,
+    /* has no embedded Authenticode signature, */
+    AC_MANIFEST_UNSIGNED = 6,
+    /* has a signature that does not verify or chains to no trusted root, */
+    AC_MANIFEST_SIGNATURE_INVALID = 7,
+    /* or could not be checked (I/O error, file changed, internal failure). */
+    AC_MANIFEST_SIGNATURE_UNVERIFIED = 8
 } AcManifestMatch;
 
 /*
@@ -36,10 +44,17 @@ typedef struct AcManifestEntry {
     AcManifestKind kind;
 } AcManifestEntry;
 
+/*
+ * `publishers` holds the `publisher` entries of a signed manifest, in
+ * manifest order; `file_name` is the module name pattern.
+ */
 typedef struct AcManifest {
     AcManifestEntry *entries;
     size_t count;
     size_t capacity;
+    AcManifestEnvelopeEntry *publishers;
+    size_t publisher_count;
+    size_t publisher_capacity;
     char file_sha256[AC_SHA256_HEX_SIZE];
     bool trusted;
     bool signed_envelope;
@@ -110,6 +125,72 @@ AcManifestMatch ac_manifest_match_hex(
     const wchar_t *path,
     uint64_t file_size,
     const char *sha256_hex);
+
+/* Outcome of an Authenticode check of one file. */
+typedef enum AcAuthenticodeState {
+    AC_AUTHENTICODE_VERIFIED = 0,
+    AC_AUTHENTICODE_UNSIGNED = 1,
+    AC_AUTHENTICODE_INVALID = 2,
+    AC_AUTHENTICODE_UNVERIFIED = 3
+} AcAuthenticodeState;
+
+/*
+ * `status` is the WinVerifyTrust result (an HRESULT; 0 when verified).
+ * `signer` is filled only when `state` is AC_AUTHENTICODE_VERIFIED.
+ */
+typedef struct AcAuthenticodeResult {
+    AcAuthenticodeState state;
+    uint32_t status;
+    bool from_cache;
+    AcManifestSigner signer;
+} AcAuthenticodeResult;
+
+/* The identity the collector already tracks for a module file. */
+typedef struct AcAuthenticodeFileKey {
+    uint64_t size;
+    uint64_t write_time;
+    uint64_t file_index;
+    uint32_t volume_serial;
+} AcAuthenticodeFileKey;
+
+/*
+ * True when the module at `path` is decided by publisher entries: no module
+ * entry names it and at least one publisher pattern matches its base name.
+ * Publisher entries apply to modules only.
+ */
+bool ac_manifest_publisher_applies(
+    const AcManifest *manifest,
+    AcManifestKind kind,
+    const wchar_t *path);
+
+/*
+ * Decides a module that ac_manifest_publisher_applies selected:
+ * AC_MANIFEST_AUTHORIZED when a publisher entry whose pattern matches names
+ * the verified signer, otherwise the mismatch, unsigned, invalid, or
+ * unverified result. AC_MANIFEST_NOT_LISTED when no publisher entry applies.
+ */
+AcManifestMatch ac_manifest_match_publisher(
+    const AcManifest *manifest,
+    const wchar_t *path,
+    const AcAuthenticodeResult *result);
+
+/*
+ * Verifies the embedded Authenticode signature of `path` with WinVerifyTrust
+ * in user mode, without network retrieval or revocation checks. The file is
+ * opened once and its identity must equal `key`, otherwise the result is
+ * AC_AUTHENTICODE_UNVERIFIED. Results are cached by `key` (a bounded,
+ * process-wide cache); a NULL key disables the cache.
+ */
+void ac_authenticode_verify(
+    const wchar_t *path,
+    const AcAuthenticodeFileKey *key,
+    AcAuthenticodeResult *result_out);
+
+/* Maps a WinVerifyTrust result to a state. */
+AcAuthenticodeState ac_authenticode_classify(uint32_t status);
+
+/* Empties the cache used by ac_authenticode_verify. */
+void ac_authenticode_cache_reset(void);
 
 /* Stable `reason` value of a non-authorized match. */
 const char *ac_manifest_match_reason(AcManifestMatch match, AcManifestKind kind);

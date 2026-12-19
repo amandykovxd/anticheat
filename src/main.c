@@ -879,12 +879,13 @@ int wmain(int argc, wchar_t **argv)
                 goto cleanup;
             }
         } else {
-            char manifest_details[512];
+            char manifest_details[768];
             manifest_ready = true;
             (void)snprintf(
                 manifest_details,
                 sizeof(manifest_details),
                 "{\"manifest_sha256\":\"%s\",\"entries\":%zu,"
+                "\"publisher_entries\":%zu,"
                 "\"trust_source\":\"%s\","
                 "\"manifest_format\":\"ac-manifest-v2\","
                 "\"application\":\"%s\",\"build_id\":\"%s\","
@@ -893,6 +894,7 @@ int wmain(int argc, wchar_t **argv)
                 "\"minimum_sequence\":%" PRIu64 "}",
                 manifest.file_sha256,
                 manifest.count,
+                manifest.publisher_count,
                 options->manifest_sha256 != NULL
                     ? "offline_signature_and_hash_pin" : "offline_signature",
                 manifest.envelope.application,

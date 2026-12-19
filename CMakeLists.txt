@@ -122,6 +122,8 @@ if(BUILD_TESTING)
         manifest_envelope_malformed
         manifest_envelope_attributes
         manifest_envelope_entry_grammar
+        manifest_publisher_pattern
+        manifest_publisher_signer
         jsonl_log_chain
         jsonl_log_placeholder
         jsonl_log_write_failure
@@ -443,6 +445,7 @@ endif()
 
 add_library(anticheat_core STATIC
     src/attestation.c
+    src/authenticode.c
     src/integrity.c
     src/kernel_client.c
     src/log.c
@@ -452,7 +455,8 @@ add_library(anticheat_core STATIC
     src/threat_sensor.c
 )
 target_include_directories(anticheat_core PUBLIC src include)
-target_link_libraries(anticheat_core PUBLIC anticheat_portable bcrypt advapi32 psapi user32)
+target_link_libraries(anticheat_core PUBLIC
+    anticheat_portable bcrypt advapi32 crypt32 psapi user32 wintrust)
 target_compile_definitions(anticheat_core PUBLIC
     UNICODE
     _UNICODE
@@ -545,6 +549,8 @@ if(BUILD_TESTING)
         manifest_integrity_violation
         manifest_size_path
         manifest_integrity_size_path
+        manifest_publisher_entries
+        manifest_publisher_unsigned
         threat_process_indicators
         threat_device_indicators
         threat_posture_classification

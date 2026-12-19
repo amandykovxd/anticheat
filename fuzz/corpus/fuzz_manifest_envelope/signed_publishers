@@ -1,0 +1,9 @@
+ÿac-manifest-v2
+application game
+build-id abababababababababababababababababababababababababababababababab
+sequence 7
+not-before 1700000000
+not-after 1900000000
+module 1111111111111111111111111111111111111111111111111111111111111111 game.exe
+publisher sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a vendor_*.dll
+publisher subject:100%25%20Acme,%20Inc. acme?.dll

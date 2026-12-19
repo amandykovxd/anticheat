@@ -883,7 +883,9 @@ manifest. Directory membership alone is not a trust decision.
 
 ### Trusted manifest events
 
-`trusted_manifest_loaded` records the manifest SHA-256, entry count,
+`trusted_manifest_loaded` records the manifest SHA-256, entry count
+(`module` and `driver` entries; for `ac-manifest-v2` also
+`publisher_entries`),
 `manifest_format`, and `trust_source`. For `ac-manifest-v1` the trust source
 is `control_plane_hash_pin`. For `ac-manifest-v2` it is `offline_signature` or
 `offline_signature_and_hash_pin`, and the record also contains `application`,
@@ -917,7 +919,17 @@ order; the first failed check is the `reason`:
 | `manifest_size_mismatch` | `high` | The entry has `size=` and the file size differs. Decided from file metadata before the file is read: `file_sha256` is `null` and the file is not hashed. Adds `expected_size`. |
 | `manifest_hash_mismatch` | `high` | The SHA-256 differs. |
 | `manifest_path_mismatch` | `medium` | The bytes match, but the entry has `path=` and the file was loaded from another location. Adds `expected_path` (the `path=` value, `/`-separated, relative to the application directory). |
+| `manifest_publisher_mismatch` | `high` | No module entry names the file, a `publisher` pattern matches it, and its embedded signature verifies, but no matching `publisher` entry names its signer. |
+| `manifest_publisher_unsigned` | `high` | As above, but the file has no embedded Authenticode signature (catalog signatures are not checked). |
+| `manifest_signature_invalid` | `high` | As above, but the signature does not verify or its chain is not trusted (for example a modified file, an untrusted root, or an explicitly distrusted certificate). |
+| `manifest_signature_unverified` | `medium` | As above, but the check could not complete, for example because the file could not be opened or changed after it was hashed. |
 | `driver_hash_unavailable` | `medium` | A driver that could not be hashed. |
+
+The four publisher reasons add `signer_sha256` (SHA-256 of the leaf
+signing certificate) and `signer_subject` (its simple display name), both
+`null` unless the signature verified, and `authenticode_status`, the
+`WinVerifyTrust` result as `0x`-prefixed hex (`0x00000000` when it
+verified). See [Publisher entries](manifest.md#publisher-entries).
 
 `manifest_path_mismatch` is `medium` because the file is authentic; it
 signals a copy loaded from an unexpected directory, for example a planted

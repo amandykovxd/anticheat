@@ -19,10 +19,12 @@ sys.path.insert(0, str(ROOT / "tools"))
 from manifest_tool import (  # noqa: E402
     ManifestEntry,
     ManifestError,
+    PublisherEntry,
     SIGNATURE_CONTEXT,
     ed25519_public_key,
     ed25519_sign,
     ed25519_verify,
+    encode_subject,
     key_id,
     parse_and_verify,
     parse_entry_line,
@@ -219,6 +221,61 @@ class ManifestFormatTests(unittest.TestCase):
                         parse_and_verify(document, key, now=NOW)
                     self.assertEqual(captured.exception.code, "malformed")
 
+    def test_publisher_fixture_matches_collector(self) -> None:
+        # tests/test_core.c (g_signed_manifest_publishers) embeds this document.
+        entries = [
+            ManifestEntry("module", "00" * 32, "test.dll"),
+            PublisherEntry("sha256:" + "5a" * 32, "vendor_*.dll"),
+            PublisherEntry(encode_subject("Acme Software Ltd."), "acme?.dll"),
+        ]
+        document = sign_manifest(
+            render_body("test-app", "cd" * 32, 6, 1_700_000_000, 1_900_000_000, entries),
+            SEED_A,
+        )
+        self.assertIn(b"\npublisher subject:Acme%20Software%20Ltd. acme?.dll\n", document)
+        self.assertTrue(document.endswith(
+            b"signature ed25519 56475aa75463474c 3eeae237fd99ba43e47836f041e65c7"
+            b"3651db0f8fd21b4be5d2ac726c63aae080c7921002a609893da4b9b18db8a530f"
+            b"85d47fe8b964f29c084db3ecb6cba802\n"
+        ))
+        result = parse_and_verify(document, [ed25519_public_key(SEED_A)], now=NOW)
+        self.assertEqual(result.entries, tuple(entries))
+        self.assertEqual(result.summary()["entries"], 3)
+
+    def test_publisher_entries(self) -> None:
+        self.assertEqual(encode_subject("100% Acme, Inc."), "subject:100%25%20Acme,%20Inc.")
+        thumbprint = "sha256:" + "ab" * 32
+        valid = [
+            PublisherEntry(thumbprint, "*.dll"),
+            PublisherEntry(thumbprint, "vendor_*.dll"),
+            PublisherEntry(encode_subject("Acme"), "*.dll"),
+        ]
+        render_body("game", "ab" * 32, 1, 0, 1, [ENTRIES[0], *valid])
+        invalid = [
+            PublisherEntry("sha256:" + "AB" * 32, "*.dll"),
+            PublisherEntry("sha1:" + "ab" * 20, "*.dll"),
+            PublisherEntry("subject:", "*.dll"),
+            PublisherEntry("subject:Acme Inc.", "*.dll"),
+            PublisherEntry("subject:Acme%41", "*.dll"),
+            PublisherEntry("subject:" + "x" * 256, "*.dll"),
+            PublisherEntry(thumbprint, "bin/*.dll"),
+            PublisherEntry(thumbprint, ""),
+        ]
+        for entry in invalid:
+            with self.subTest(entry=entry), self.assertRaises(ManifestError):
+                render_body("game", "ab" * 32, 1, 0, 1, [ENTRIES[0], entry])
+        # One entry per signer and pattern; patterns compare case-insensitively.
+        for duplicate in (
+            [valid[0], PublisherEntry(thumbprint, "*.DLL")],
+            [valid[2], PublisherEntry(encode_subject("Acme"), "*.dll")],
+        ):
+            with self.subTest(duplicate=duplicate), self.assertRaises(ManifestError):
+                render_body("game", "ab" * 32, 1, 0, 1, duplicate)
+        # Different signers may share a pattern.
+        render_body("game", "ab" * 32, 1, 0, 1, [valid[0], valid[2]])
+        with self.assertRaises(ManifestError):
+            parse_entry_line("publisher " + thumbprint)
+
     def test_invalid_attributes_cannot_be_signed(self) -> None:
         for entry in (
             ManifestEntry("module", "11" * 32, "game.exe", -1),
@@ -377,6 +434,34 @@ class ManifestCommandLineTests(unittest.TestCase):
             f"module {game_digest} game.exe\nsignature ".encode(),
             (self.directory / "root-manifest.txt").read_bytes(),
         )
+
+    def test_sign_publisher_entries(self) -> None:
+        application = self.directory / "app"
+        application.mkdir()
+        (application / "game.exe").write_bytes(b"MZ game")
+        game_digest = hashlib.sha256(b"MZ game").hexdigest()
+        entries = (
+            f"module {game_digest} game.exe\n"
+            f"publisher   SHA256:{'AB' * 32}   vendor_*.dll\n"
+            "publisher subject:Acme%20Software acme?.dll\n"
+        )
+        signed = self.sign_with_root(entries, "--root", str(application))
+        self.assertEqual(signed.returncode, 0, signed.stderr)
+        self.assertEqual(json.loads(signed.stdout)["unresolved"], [])
+        document = (self.directory / "root-manifest.txt").read_bytes()
+        self.assertIn(
+            f"module {game_digest} game.exe path=game.exe\n"
+            f"publisher sha256:{'ab' * 32} vendor_*.dll\n"
+            "publisher subject:Acme%20Software acme?.dll\nsignature ".encode(),
+            document,
+        )
+        parse_and_verify(document, [ed25519_public_key(SEED_A)], now=NOW)
+
+        unencoded = self.sign_with_root(
+            f"module {game_digest} game.exe\npublisher subject:Acme Software acme?.dll\n"
+        )
+        self.assertEqual(unencoded.returncode, 1)
+        self.assertEqual(json.loads(unencoded.stderr)["error"], "malformed")
 
     def test_sign_with_root_rejects_inconsistent_files(self) -> None:
         application = self.directory / "app"

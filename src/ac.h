@@ -499,6 +499,19 @@ void ac_manifest_constraint_json(
     char *output,
     size_t output_capacity);
 
+/* Room for the signer_* and authenticode_status members of a publisher violation. */
+#define AC_MANIFEST_PUBLISHER_JSON_SIZE (AC_MANIFEST_ENVELOPE_SUBJECT_SIZE * 6u + 192u)
+
+/*
+ * Writes `"signer_sha256":...,"signer_subject":...,"authenticode_status":"0x..",`
+ * for a publisher decision; the signer members are null unless the
+ * signature verified.
+ */
+void ac_manifest_publisher_json(
+    const AcAuthenticodeResult *result,
+    char *output,
+    size_t output_capacity);
+
 bool ac_hash_file(const wchar_t *path, char hex_out[AC_SHA256_HEX_SIZE], uint64_t *size_out);
 bool ac_wide_to_utf8(const wchar_t *input, char *output, size_t output_capacity);
 bool ac_wide_to_utf8_alloc(const wchar_t *input, char **output);
