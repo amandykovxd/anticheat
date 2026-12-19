@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import re
+import os
 from pathlib import Path
 
 
@@ -487,6 +489,95 @@ class ManifestCommandLineTests(unittest.TestCase):
         unrooted = self.sign_with_root(f"module {'11' * 32} game.exe\n", "--with-size")
         self.assertEqual(unrooted.returncode, 2)
         self.assertIn("--with-size requires --root", unrooted.stderr)
+
+    def test_show_manifest(self) -> None:
+        """
+        Tests cover a valid manifest, a tampered one (show still prints, with --trusted-key it reports the failure and exits non-zero) and --json.
+        """
+        private_key = self.directory / "signing.key"
+        public_key = self.directory / "signing.pub"
+        entries = self.directory / "entries.txt"
+        manifest = self.directory / "manifest.txt"
+        entries.write_text(
+            "ac-manifest-v1\n# release 42\nmodule " + "AA" * 32 + " game.exe\n",
+            encoding="utf-8",
+        )
+
+        created = self.run_tool(
+            "keygen", "--private-key", str(private_key), "--public-key", str(public_key)
+        )
+        self.assertEqual(created.returncode, 0, created.stderr)
+        if sys.platform != "win32":
+            self.assertEqual(private_key.stat().st_mode & 0o777, 0o600)
+        again = self.run_tool(
+            "keygen", "--private-key", str(private_key), "--public-key", str(public_key)
+        )
+        self.assertNotEqual(again.returncode, 0)
+
+        signed = self.run_tool(
+            "sign",
+            "--private-key", str(private_key),
+            "--entries", str(entries),
+            "--application", "game",
+            "--build-id", "cd" * 32,
+            "--sequence", "42",
+            "--not-before", "1700000000",
+            "--not-after", "4000000000",
+            "--output", str(manifest),
+        )
+        self.assertEqual(signed.returncode, 0, signed.stderr)
+        self.assertIn(b"module " + b"aa" * 32 + b" game.exe\n", manifest.read_bytes())
+
+        show = self.run_tool(
+            "show", str(manifest)
+        )
+        self.assertEqual(show.returncode, 0, show.stderr)
+        self.assertIn("module " + "aa" * 32 + " game.exe\n", show.stdout)
+        self.assertIn("Signature not verified\n", show.stdout)
+
+        show_json = self.run_tool(
+            "show", str(manifest), "--json"
+        )
+        self.assertEqual(show_json.returncode, 0, show_json.stderr)
+        self.assertIn("Signature not verified\n", show_json.stdout)
+        json_output = show_json.stdout.rsplit("\n", 2)[0]
+        summary = json.loads(json_output)
+        self.assertEqual(summary["sequence"], 42)
+        self.assertEqual(len(summary["entries"]), 1)
+        self.assertEqual(summary["entries"][0]["kind"], "module")
+        self.assertEqual(summary["entries"][0]["sha256"], "aa" * 32)
+        self.assertEqual(summary["entries"][0]["file_name"], "game.exe")
+        self.assertEqual(summary["key_id"], json.loads(created.stdout)["key_id"])
+
+        show_and_verify = self.run_tool(
+            "show", str(manifest), "--trusted-key", public_key.read_bytes().decode("utf-8").strip('\n')
+        )
+        self.assertEqual(show_and_verify.returncode, 0, show_and_verify.stderr)
+        self.assertIn("module " + "aa" * 32 + " game.exe\n", show_and_verify.stdout)
+        self.assertIn("Signature verified\n", show_and_verify.stdout)
+
+        # Tamper the signature
+        tampered_key = hashlib.sha512(os.urandom(32)).hexdigest()
+
+        manifest_data = manifest.read_bytes().decode('utf-8')
+        manifest_data = re.sub(r'[a-f0-9]{128}', f"{tampered_key}", manifest_data)
+        manifest.write_text(
+            manifest_data,
+            encoding="utf-8",
+        )
+
+        show = self.run_tool(
+            "show", str(manifest)
+        )
+        self.assertEqual(show.returncode, 0, show.stderr)
+        self.assertIn("module " + "aa" * 32 + " game.exe\n", show.stdout)
+        self.assertIn("Signature not verified\n", show.stdout)
+
+        show_and_verify = self.run_tool(
+            "show", str(manifest), "--trusted-key", public_key.read_bytes().decode("utf-8").strip('\n')
+        )
+        self.assertEqual(show_and_verify.returncode, 1, show_and_verify.stderr)
+
 
 
 if __name__ == "__main__":
