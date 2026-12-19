@@ -34,6 +34,22 @@ that made the change.
 
 ### Added
 
+- **Publisher entries in `ac-manifest-v2`** (part of
+  [#44](https://github.com/amandykovxd/anticheat/issues/44)). A
+  `publisher sha256:<certificate-sha256> <pattern>` or
+  `publisher subject:<name> <pattern>` line accepts any module whose file
+  name matches the pattern (`*`, `?`) and whose embedded Authenticode
+  signature verifies and names that signer, so a vendor-signed module update
+  needs no new manifest. The Windows collector checks the signature with
+  `WinVerifyTrust` in user mode, without network or revocation lookups,
+  caches the result by file identity, and reports
+  `manifest_publisher_mismatch`, `manifest_publisher_unsigned`,
+  `manifest_signature_invalid` (`high`) or `manifest_signature_unverified`
+  (`medium`) with `signer_sha256`, `signer_subject` and
+  `authenticode_status`. A `module` entry for the same file still wins.
+  `tools/manifest_tool.py` signs the new lines and the shared entry-grammar
+  fixture covers them in C and Python. Manifests without publisher entries
+  are unchanged; catalog signatures are not checked yet.
 - **Module integrity covers control-flow tables, guard pointers and hot
   patches** (closes [#13](https://github.com/amandykovxd/anticheat/issues/13)).
   The collector now also compares, after relocation, the exception
