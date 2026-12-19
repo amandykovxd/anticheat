@@ -122,6 +122,8 @@ if(BUILD_TESTING)
         manifest_envelope_malformed
         manifest_envelope_attributes
         manifest_envelope_entry_grammar
+        manifest_publisher_pattern
+        manifest_publisher_signer
         jsonl_log_chain
         jsonl_log_placeholder
         jsonl_log_write_failure

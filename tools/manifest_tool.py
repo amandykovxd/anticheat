@@ -19,7 +19,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Iterable, Sequence, Union
 
 
 MANIFEST_HEADER = "ac-manifest-v2"
@@ -31,12 +31,15 @@ MAX_TIMESTAMP = 2**63 - 1
 MAX_FILE_SIZE = 2**63 - 1
 MAX_NAME_BYTES = 259
 MAX_PATH_BYTES = 259
+MAX_SUBJECT_BYTES = 255
 APPLICATION_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 DECIMAL_RE = re.compile(r"(0|[1-9][0-9]{0,18})")
 KEY_ID_RE = re.compile(r"[0-9a-f]{16}")
 SIGNATURE_RE = re.compile(r"[0-9a-f]{128}")
 ENTRY_KINDS = ("module", "driver")
+# "subject:" values: '%' only starts "%20" (space) or "%25" (percent sign).
+SUBJECT_RE = re.compile(r"(?:[^\x00-\x20\x7f%]|%2[05])+")
 
 
 class ManifestError(ValueError):
@@ -194,6 +197,33 @@ class ManifestEntry:
 
 
 @dataclass(frozen=True)
+class PublisherEntry:
+    """A `publisher <signer> <pattern>` line.
+
+    ``signer`` is ``sha256:<64 lowercase hex>`` (SHA-256 of the signing
+    certificate) or ``subject:<name>`` with spaces written as ``%20`` and
+    percent signs as ``%25``. ``pattern`` is a module file name in which
+    ``*`` and ``?`` are wildcards.
+    """
+
+    signer: str
+    pattern: str
+
+    kind = "publisher"
+
+    def render(self) -> str:
+        return f"publisher {self.signer} {self.pattern}"
+
+
+def encode_subject(subject: str) -> str:
+    """The ``subject:`` signer for a certificate's simple display name."""
+    return "subject:" + subject.replace("%", "%25").replace(" ", "%20")
+
+
+AnyEntry = Union[ManifestEntry, PublisherEntry]
+
+
+@dataclass(frozen=True)
 class SignedManifest:
     application: str
     build_id: str
@@ -201,7 +231,7 @@ class SignedManifest:
     not_before: int
     not_after: int
     key_id: str
-    entries: tuple[ManifestEntry, ...]
+    entries: tuple[AnyEntry, ...]
     sha256: str
 
     def summary(self) -> dict[str, object]:
@@ -255,7 +285,30 @@ def _validate_relative_path(path: str, file_name: str) -> None:
         raise ManifestError("malformed", f"invalid manifest path: {path!r}")
 
 
-def _validate_entry(entry: ManifestEntry) -> None:
+def _validate_publisher(entry: PublisherEntry) -> None:
+    """Mirror of ac_envelope_publisher_tail in src/manifest_envelope.c."""
+    if not _valid_name(entry.pattern):
+        raise ManifestError("malformed", f"invalid publisher pattern: {entry.pattern!r}")
+    signer = entry.signer
+    if signer.startswith("sha256:"):
+        if SHA256_RE.fullmatch(signer[7:]) is None:
+            raise ManifestError("malformed", "publisher sha256: must be lowercase SHA-256")
+        return
+    if signer.startswith("subject:"):
+        value = signer[8:]
+        try:
+            size = len(value.encode("utf-8"))
+        except UnicodeEncodeError:
+            size = 0
+        if SUBJECT_RE.fullmatch(value) is not None and 0 < size <= MAX_SUBJECT_BYTES:
+            return
+    raise ManifestError("malformed", f"invalid publisher signer: {signer!r}")
+
+
+def _validate_entry(entry: AnyEntry) -> None:
+    if isinstance(entry, PublisherEntry):
+        _validate_publisher(entry)
+        return
     if entry.kind not in ENTRY_KINDS:
         raise ManifestError("malformed", f"unknown entry kind: {entry.kind!r}")
     if SHA256_RE.fullmatch(entry.sha256) is None:
@@ -269,9 +322,14 @@ def _validate_entry(entry: ManifestEntry) -> None:
         _validate_relative_path(entry.path, entry.file_name)
 
 
-def parse_entry_line(line: str) -> ManifestEntry:
-    """Parse `<kind> <sha256> <name>[ size=<n>][ path=<rel>]` without validation."""
+def parse_entry_line(line: str) -> AnyEntry:
+    """Parse `<kind> <sha256> <name>[ size=<n>][ path=<rel>]` or
+    `publisher <signer> <pattern>` without validation."""
     parts = line.split(" ")
+    if parts[0] == "publisher":
+        if len(parts) != 3:
+            raise ManifestError("malformed", f"invalid publisher line: {line!r}")
+        return PublisherEntry(parts[1], parts[2])
     if len(parts) < 3:
         raise ManifestError("malformed", f"invalid entry line: {line!r}")
     size: int | None = None
@@ -286,19 +344,28 @@ def parse_entry_line(line: str) -> ManifestEntry:
     return ManifestEntry(parts[0], parts[1], parts[2], size, path)
 
 
-def _validate_entries(entries: Sequence[ManifestEntry]) -> None:
+def _validate_entries(entries: Sequence[AnyEntry]) -> None:
     if not entries:
         raise ManifestError("malformed", "manifest must contain at least one entry")
     if len(entries) > MAX_ENTRIES:
         raise ManifestError("malformed", "manifest contains too many entries")
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, ...]] = set()
     for entry in entries:
         _validate_entry(entry)
         # The Windows collector compares names case-insensitively.
-        identity = (entry.kind, entry.file_name.lower())
+        identity: tuple[str, ...]
+        if isinstance(entry, PublisherEntry):
+            identity = (entry.kind, entry.signer, _ascii_lower(entry.pattern))
+        else:
+            identity = (entry.kind, entry.file_name.lower())
         if identity in seen:
-            raise ManifestError("malformed", f"duplicate entry: {entry.file_name}")
+            raise ManifestError("malformed", f"duplicate entry: {entry.render()}")
         seen.add(identity)
+
+
+def _ascii_lower(text: str) -> str:
+    """ASCII-only case folding, as ac_manifest_pattern_match compares."""
+    return "".join(c.lower() if "A" <= c <= "Z" else c for c in text)
 
 
 def _parse_decimal(text: str, field: str, maximum: int) -> int:
@@ -313,7 +380,7 @@ def render_body(
     sequence: int,
     not_before: int,
     not_after: int,
-    entries: Sequence[ManifestEntry],
+    entries: Sequence[AnyEntry],
 ) -> bytes:
     if APPLICATION_RE.fullmatch(application) is None:
         raise ManifestError("malformed", "application must match [A-Za-z0-9._-]{1,64}")
@@ -389,7 +456,7 @@ def parse_and_verify(
         if len(parts) != 2 or parts[0] != prefix:
             raise ManifestError("malformed", f"expected {prefix} field")
         values.append(parts[1])
-    entries: list[ManifestEntry] = []
+    entries: list[AnyEntry] = []
     for line in lines[6:]:
         entries.append(parse_entry_line(line))
 
@@ -418,18 +485,25 @@ def parse_and_verify(
     )
 
 
-def read_entries(path: Path) -> list[ManifestEntry]:
-    """Read entry lines (`module|driver <sha256> <name>[ size=<n>][ path=<rel>]`).
+def read_entries(path: Path) -> list[AnyEntry]:
+    """Read entry lines (`module|driver <sha256> <name>[ size=<n>][ path=<rel>]`
+    and `publisher <signer> <pattern>`).
 
     The v1 three-field form is accepted unchanged; the optional attributes use
-    the same syntax as the signed document.
+    the same syntax as the signed document. Hex digits are lowercased.
     """
-    entries: list[ManifestEntry] = []
+    entries: list[AnyEntry] = []
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or line == "ac-manifest-v1":
             continue
         entry = parse_entry_line(" ".join(line.split()))
+        if isinstance(entry, PublisherEntry):
+            signer = entry.signer
+            if signer.lower().startswith("sha256:"):
+                signer = signer.lower()
+            entries.append(PublisherEntry(signer, entry.pattern))
+            continue
         entries.append(
             ManifestEntry(entry.kind, entry.sha256.lower(), entry.file_name, entry.size, entry.path)
         )
@@ -445,11 +519,11 @@ def _file_sha256(path: Path) -> str:
 
 
 def annotate_entries(
-    entries: Sequence[ManifestEntry],
+    entries: Sequence[AnyEntry],
     root: Path,
     *,
     with_size: bool,
-) -> tuple[list[ManifestEntry], list[str]]:
+) -> tuple[list[AnyEntry], list[str]]:
     """Add `path=` (and `size=` when requested) from the files under `root`.
 
     `root` is the application directory: the directory that will contain the
@@ -471,9 +545,13 @@ def annotate_entries(
                 continue
             found.setdefault(name.lower(), []).append(candidate)
 
-    annotated: list[ManifestEntry] = []
+    annotated: list[AnyEntry] = []
     unresolved: list[str] = []
     for entry in entries:
+        if isinstance(entry, PublisherEntry):
+            # A publisher entry names a signer, not a file.
+            annotated.append(entry)
+            continue
         candidates = found.get(entry.file_name.lower(), [])
         if not candidates:
             annotated.append(entry)

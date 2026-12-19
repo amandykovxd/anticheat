@@ -16,6 +16,7 @@
 #define AC_MANIFEST_ENVELOPE_APPLICATION_SIZE 65u
 #define AC_MANIFEST_ENVELOPE_FILE_NAME_SIZE 260u
 #define AC_MANIFEST_ENVELOPE_PATH_SIZE 260u
+#define AC_MANIFEST_ENVELOPE_SUBJECT_SIZE 256u
 
 typedef enum AcManifestEnvelopeStatus {
     AC_MANIFEST_ENVELOPE_OK = 0,
@@ -30,8 +31,16 @@ typedef enum AcManifestEnvelopeStatus {
 
 typedef enum AcManifestEnvelopeEntryKind {
     AC_MANIFEST_ENVELOPE_MODULE = 1,
-    AC_MANIFEST_ENVELOPE_DRIVER = 2
+    AC_MANIFEST_ENVELOPE_DRIVER = 2,
+    AC_MANIFEST_ENVELOPE_PUBLISHER = 3
 } AcManifestEnvelopeEntryKind;
+
+/* How a publisher entry names the Authenticode signer. */
+typedef enum AcManifestSignerKind {
+    AC_MANIFEST_SIGNER_NONE = 0,
+    AC_MANIFEST_SIGNER_SHA256 = 1,
+    AC_MANIFEST_SIGNER_SUBJECT = 2
+} AcManifestSignerKind;
 
 typedef struct AcManifestEnvelopeTrust {
     const uint8_t (*public_keys)[AC_ED25519_PUBLIC_KEY_SIZE];
@@ -51,14 +60,24 @@ typedef struct AcManifestEnvelope {
 } AcManifestEnvelope;
 
 /*
- * One entry line:
+ * One entry line, either
  *
  *   <kind> SP <sha256> SP <file-name> [SP "size=" <decimal>] [SP "path=" <rel-path>]
+ *
+ * or
+ *
+ *   "publisher" SP <signer> SP <name-pattern>
  *
  * `file_name` is NUL-terminated UTF-8 without path separators. `has_size`
  * and `size` carry the optional exact file size in bytes. `path` is empty
  * when absent; otherwise it is the '/'-separated path of the file relative
  * to the application directory, and its last segment equals `file_name`.
+ *
+ * For a publisher entry `file_name` holds the module name pattern ('*' and
+ * '?' are wildcards), `signer_kind` says how the signer is named, `sha256`
+ * holds the SHA-256 of the signing certificate for "sha256:<hex>", and
+ * `subject` holds the decoded signer name for "subject:<name>" ("%20" is a
+ * space and "%25" a percent sign in the line form).
  */
 typedef struct AcManifestEnvelopeEntry {
     AcManifestEnvelopeEntryKind kind;
@@ -67,7 +86,19 @@ typedef struct AcManifestEnvelopeEntry {
     bool has_size;
     uint64_t size;
     char path[AC_MANIFEST_ENVELOPE_PATH_SIZE];
+    AcManifestSignerKind signer_kind;
+    char subject[AC_MANIFEST_ENVELOPE_SUBJECT_SIZE];
 } AcManifestEnvelopeEntry;
+
+/*
+ * The Authenticode signer of a file as the platform verified it: the SHA-256
+ * of the leaf signing certificate (DER) and its simple display name as UTF-8
+ * (empty when it was not available).
+ */
+typedef struct AcManifestSigner {
+    uint8_t certificate_sha256[AC_SHA256_DIGEST_SIZE];
+    char subject[AC_MANIFEST_ENVELOPE_SUBJECT_SIZE];
+} AcManifestSigner;
 
 /*
  * Receives one entry after the signature, validity window, and rollback floor
@@ -101,6 +132,23 @@ AcManifestEnvelopeStatus ac_manifest_envelope_verify(
     AcManifestEnvelope *envelope_out,
     AcManifestEnvelopeEntryCallback callback,
     void *user);
+
+/*
+ * True when the UTF-8 file name `name` matches a publisher entry's pattern:
+ * '*' matches any run of characters (also none), '?' exactly one character,
+ * and other characters compare with ASCII case folding, as the collector
+ * compares file names.
+ */
+bool ac_manifest_pattern_match(const char *pattern, const char *name);
+
+/*
+ * True when `signer` is the one a publisher entry names: the certificate
+ * SHA-256 for "sha256:", or the exact (case-sensitive) subject for
+ * "subject:". False for any other entry kind.
+ */
+bool ac_manifest_signer_matches(
+    const AcManifestEnvelopeEntry *entry,
+    const AcManifestSigner *signer);
 
 void ac_manifest_envelope_key_id(
     const uint8_t public_key[AC_ED25519_PUBLIC_KEY_SIZE],

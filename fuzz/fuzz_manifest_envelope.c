@@ -23,6 +23,9 @@
  *  - a delivered path= is 1..259 bytes of the same alphabet plus '/', has no
  *    empty, "." or ".." segment (so it is never absolute), and its last
  *    segment equals the file name byte for byte;
+ *  - a delivered publisher entry has a name pattern of the file-name
+ *    alphabet, no size= or path=, and names its signer either by SHA-256 or
+ *    by a 1..255-byte UTF-8 subject without control characters;
  *  - every parsed entry re-renders into a line that parses back to the same
  *    entry, so the line form is canonical; the bytes after the mode byte are
  *    also parsed as a lone entry line under the same invariants;
@@ -90,6 +93,33 @@ static size_t ac_fuzz_render_entry(
     size_t index;
     int written;
 
+    if (entry->kind == AC_MANIFEST_ENVELOPE_PUBLISHER) {
+        if (entry->signer_kind == AC_MANIFEST_SIGNER_SHA256) {
+            memcpy(output, "publisher sha256:", 17u);
+            length = 17u;
+            for (index = 0; index < AC_SHA256_DIGEST_SIZE; ++index) {
+                output[length++] = hex_digits[entry->sha256[index] >> 4];
+                output[length++] = hex_digits[entry->sha256[index] & 15u];
+            }
+        } else {
+            memcpy(output, "publisher subject:", 18u);
+            length = 18u;
+            for (index = 0; entry->subject[index] != '\0'; ++index) {
+                AC_FUZZ_CHECK(length + 3u < capacity);
+                if (entry->subject[index] == ' ' || entry->subject[index] == '%') {
+                    output[length++] = '%';
+                    output[length++] = '2';
+                    output[length++] = entry->subject[index] == ' ' ? '0' : '5';
+                } else {
+                    output[length++] = entry->subject[index];
+                }
+            }
+        }
+        written = snprintf(output + length, capacity - length, " %s", entry->file_name);
+        AC_FUZZ_CHECK(written > 0 && (size_t)written < capacity - length);
+        return length + (size_t)written;
+    }
+
     memcpy(output, entry->kind == AC_MANIFEST_ENVELOPE_DRIVER ? "driver " : "module ", 7u);
     length = 7u;
     for (index = 0; index < AC_SHA256_DIGEST_SIZE; ++index) {
@@ -128,9 +158,32 @@ static void ac_fuzz_check_entry(const AcManifestEnvelopeEntry *entry)
     size_t line_length;
 
     AC_FUZZ_CHECK(entry->kind == AC_MANIFEST_ENVELOPE_MODULE ||
-                  entry->kind == AC_MANIFEST_ENVELOPE_DRIVER);
+                  entry->kind == AC_MANIFEST_ENVELOPE_DRIVER ||
+                  entry->kind == AC_MANIFEST_ENVELOPE_PUBLISHER);
     AC_FUZZ_CHECK(name_length >= 1u && name_length < AC_MANIFEST_ENVELOPE_FILE_NAME_SIZE);
     ac_fuzz_check_name_bytes(entry->file_name, name_length, false);
+
+    if (entry->kind == AC_MANIFEST_ENVELOPE_PUBLISHER) {
+        const size_t subject_length = strlen(entry->subject);
+        size_t index;
+
+        AC_FUZZ_CHECK(!entry->has_size && entry->size == 0u && path_length == 0u);
+        if (entry->signer_kind == AC_MANIFEST_SIGNER_SUBJECT) {
+            AC_FUZZ_CHECK(subject_length >= 1u &&
+                          subject_length < AC_MANIFEST_ENVELOPE_SUBJECT_SIZE);
+            for (index = 0; index < subject_length; ++index) {
+                const uint8_t value = (uint8_t)entry->subject[index];
+                AC_FUZZ_CHECK(value >= 0x20u && value != 0x7fu);
+            }
+            AC_FUZZ_CHECK(ac_fuzz_valid_utf8((const uint8_t *)entry->subject, subject_length));
+        } else {
+            AC_FUZZ_CHECK(entry->signer_kind == AC_MANIFEST_SIGNER_SHA256);
+            AC_FUZZ_CHECK(subject_length == 0u);
+        }
+    } else {
+        AC_FUZZ_CHECK(entry->signer_kind == AC_MANIFEST_SIGNER_NONE &&
+                      entry->subject[0] == '\0');
+    }
 
     /* size=: canonical decimal at most 2^63 - 1; zero when absent. */
     AC_FUZZ_CHECK(entry->size <= 9223372036854775807ull);
@@ -166,6 +219,8 @@ static void ac_fuzz_check_entry(const AcManifestEnvelopeEntry *entry)
     AC_FUZZ_CHECK(strcmp(reparsed.file_name, entry->file_name) == 0);
     AC_FUZZ_CHECK(reparsed.has_size == entry->has_size && reparsed.size == entry->size);
     AC_FUZZ_CHECK(strcmp(reparsed.path, entry->path) == 0);
+    AC_FUZZ_CHECK(reparsed.signer_kind == entry->signer_kind);
+    AC_FUZZ_CHECK(strcmp(reparsed.subject, entry->subject) == 0);
 }
 
 static bool ac_fuzz_entry(void *user, const AcManifestEnvelopeEntry *entry)
@@ -278,7 +333,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             ac_fuzz_check_entry(&entry);
         } else {
             AC_FUZZ_CHECK(entry.file_name[0] == '\0' && !entry.has_size &&
-                          entry.path[0] == '\0');
+                          entry.path[0] == '\0' &&
+                          entry.signer_kind == AC_MANIFEST_SIGNER_NONE);
         }
     }
 

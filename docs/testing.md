@@ -12,16 +12,16 @@ instructions are in [Building](building.md).
 
 ## Test inventory
 
-Windows builds register 104 independent CTest cases: 47 portable algorithms,
+Windows builds register 106 independent CTest cases: 49 portable algorithms,
 the PE fixture reproducibility check, 47 Windows collector/core behaviors,
 3 CLI contracts, and the transport, manifest-signing, log-verifier,
 watchdog, and engine-integration suites.
-macOS builds register 61 cases: 47 portable cases, the PE fixture check,
+macOS builds register 63 cases: 49 portable cases, the PE fixture check,
 3 CLI contracts, one live
 self-scan, one suspicious-region integration test, one log-rotation
 integration test, the end-to-end demo, and the transport, manifest-signing,
 log-verifier, watchdog, and engine-integration suites.
-Linux builds register 60 cases: 47 portable cases, the PE fixture check, 3 Linux collector
+Linux builds register 62 cases: 49 portable cases, the PE fixture check, 3 Linux collector
 contracts, one suspicious-mapping test, one process-audit test, the end-to-end
 demo, and the transport, manifest-signing, log-verifier, watchdog, and
 engine-integration suites.
@@ -38,7 +38,7 @@ runs the example game backend against a live receiver, and builds the
 Unreal, Godot and Unity packages from a stand-in collector to check that each
 puts the collector where its engine code looks for it.
 
-The Windows CI matrix rejects a configuration that does not expose exactly 104
+The Windows CI matrix rejects a configuration that does not expose exactly 106
 independent CTest entries.
 
 The PE compatibility fixtures (MSVC x64 and x86, MinGW-w64, and a hostile

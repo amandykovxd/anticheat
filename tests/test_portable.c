@@ -2330,6 +2330,26 @@ static size_t ac_test_render_entry(
     int written;
 
     ac_sha256_to_hex(entry->sha256, digest);
+    if (entry->kind == AC_MANIFEST_ENVELOPE_PUBLISHER) {
+        char subject[AC_MANIFEST_ENVELOPE_SUBJECT_SIZE * 3u];
+        size_t in = 0;
+        size_t out = 0;
+
+        for (in = 0; entry->subject[in] != '\0' && out + 4u < sizeof(subject); ++in) {
+            if (entry->subject[in] == ' ' || entry->subject[in] == '%') {
+                subject[out++] = '%';
+                subject[out++] = '2';
+                subject[out++] = entry->subject[in] == ' ' ? '0' : '5';
+            } else {
+                subject[out++] = entry->subject[in];
+            }
+        }
+        subject[out] = '\0';
+        written = entry->signer_kind == AC_MANIFEST_SIGNER_SHA256
+            ? snprintf(output, capacity, "publisher sha256:%s %s", digest, entry->file_name)
+            : snprintf(output, capacity, "publisher subject:%s %s", subject, entry->file_name);
+        return written > 0 && (size_t)written < capacity ? (size_t)written : 0u;
+    }
     written = snprintf(
         output,
         capacity,
@@ -2395,6 +2415,7 @@ static void test_manifest_envelope_entry_grammar(void)
             AC_CHECK(strncmp(line, "reject\t", 7u) == 0);
             AC_CHECK(!parsed);
             AC_CHECK(entry.file_name[0] == '\0' && !entry.has_size && entry.path[0] == '\0');
+            AC_CHECK(entry.signer_kind == AC_MANIFEST_SIGNER_NONE && entry.subject[0] == '\0');
             ++rejected;
         }
     }
@@ -2402,6 +2423,109 @@ static void test_manifest_envelope_entry_grammar(void)
     AC_CHECK(accepted >= 10u && rejected >= 20u);
     AC_CHECK(!ac_manifest_envelope_parse_entry(NULL, 0u, &null_entry));
     AC_CHECK(!ac_manifest_envelope_parse_entry("module", 6u, NULL));
+}
+
+/* Publisher entries: module name patterns ('*', '?', ASCII case folding). */
+static void test_manifest_publisher_pattern(void)
+{
+    static const struct {
+        const char *pattern;
+        const char *name;
+        bool expected;
+    } cases[] = {
+        {"*", "anything.dll", true},
+        {"*.dll", "client.dll", true},
+        {"*.dll", "CLIENT.DLL", true},
+        {"*.DLL", "client.dll", true},
+        {"*.dll", "client.exe", false},
+        {"*.dll", "client.dll.exe", false},
+        {"*.dll", ".dll", true},
+        {"vendor_*.dll", "vendor_audio.dll", true},
+        {"vendor_*.dll", "Vendor_.dll", true},
+        {"vendor_*.dll", "myvendor_audio.dll", false},
+        {"acme?.dll", "acme1.dll", true},
+        {"acme?.dll", "acme.dll", false},
+        {"acme?.dll", "acme12.dll", false},
+        {"acme??.dll", "acme12.dll", true},
+        {"a*b*c", "aXbYbZc", true},
+        {"a*b*c", "aXbYbZ", false},
+        {"*a*a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", false},
+        {"plugin.dll", "plugin.dll", true},
+        {"plugin.dll", "plugin.dl", false},
+        {"plugin.dll", "plugin.dlll", false},
+        /* '?' is one character, not one byte; non-ASCII is not case folded. */
+        {"\xc3\xa9?.dll", "\xc3\xa9\xc3\xa9.dll", true},
+        {"?.dll", "\xc3\xa9.dll", true},
+        {"??.dll", "\xc3\xa9.dll", false},
+        {"\xc3\xa9.dll", "\xc3\x89.dll", false},
+        {"**", "", true},
+        {"?", "", false},
+    };
+    size_t index;
+
+    for (index = 0; index < sizeof(cases) / sizeof(cases[0]); ++index) {
+        const bool matched = ac_manifest_pattern_match(cases[index].pattern, cases[index].name);
+        if (matched != cases[index].expected) {
+            (void)fprintf(stderr, "pattern %s, name %s\n", cases[index].pattern, cases[index].name);
+        }
+        AC_CHECK(matched == cases[index].expected);
+    }
+    AC_CHECK(!ac_manifest_pattern_match(NULL, "a"));
+    AC_CHECK(!ac_manifest_pattern_match("*", NULL));
+}
+
+/* Publisher entries: signer by certificate SHA-256 or exact subject. */
+static void test_manifest_publisher_signer(void)
+{
+    static const char thumbprint_line[] =
+        "publisher sha256:"
+        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff vendor_*.dll";
+    static const char subject_line[] = "publisher subject:100%25%20Acme,%20Inc. *.dll";
+    AcManifestEnvelopeEntry thumbprint;
+    AcManifestEnvelopeEntry subject;
+    AcManifestEnvelopeEntry module;
+    AcManifestSigner signer;
+    size_t index;
+
+    AC_CHECK(ac_manifest_envelope_parse_entry(
+        thumbprint_line, sizeof(thumbprint_line) - 1u, &thumbprint));
+    AC_CHECK(thumbprint.kind == AC_MANIFEST_ENVELOPE_PUBLISHER);
+    AC_CHECK(thumbprint.signer_kind == AC_MANIFEST_SIGNER_SHA256);
+    AC_CHECK(strcmp(thumbprint.file_name, "vendor_*.dll") == 0);
+    AC_CHECK(thumbprint.subject[0] == '\0' && !thumbprint.has_size);
+    AC_CHECK(ac_manifest_envelope_parse_entry(subject_line, sizeof(subject_line) - 1u, &subject));
+    AC_CHECK(subject.signer_kind == AC_MANIFEST_SIGNER_SUBJECT);
+    AC_CHECK(strcmp(subject.subject, "100% Acme, Inc.") == 0);
+    AC_CHECK(strcmp(subject.file_name, "*.dll") == 0);
+
+    memset(&signer, 0, sizeof(signer));
+    for (index = 0; index < AC_SHA256_DIGEST_SIZE; ++index) {
+        signer.certificate_sha256[index] = (uint8_t)((index % 16u) * 0x11u);
+    }
+    (void)snprintf(signer.subject, sizeof(signer.subject), "%s", "100% Acme, Inc.");
+    AC_CHECK(ac_manifest_signer_matches(&thumbprint, &signer));
+    AC_CHECK(ac_manifest_signer_matches(&subject, &signer));
+
+    /* Another certificate with the same name matches only the subject rule. */
+    signer.certificate_sha256[31] ^= 1u;
+    AC_CHECK(!ac_manifest_signer_matches(&thumbprint, &signer));
+    AC_CHECK(ac_manifest_signer_matches(&subject, &signer));
+
+    /* Subjects compare exactly: case, spacing and prefixes all matter. */
+    (void)snprintf(signer.subject, sizeof(signer.subject), "%s", "100% ACME, Inc.");
+    AC_CHECK(!ac_manifest_signer_matches(&subject, &signer));
+    (void)snprintf(signer.subject, sizeof(signer.subject), "%s", "100% Acme, Inc. Evil");
+    AC_CHECK(!ac_manifest_signer_matches(&subject, &signer));
+    signer.subject[0] = '\0';
+    AC_CHECK(!ac_manifest_signer_matches(&subject, &signer));
+
+    /* Only publisher entries name a signer. */
+    module = thumbprint;
+    module.kind = AC_MANIFEST_ENVELOPE_MODULE;
+    module.signer_kind = AC_MANIFEST_SIGNER_NONE;
+    AC_CHECK(!ac_manifest_signer_matches(&module, &signer));
+    AC_CHECK(!ac_manifest_signer_matches(NULL, &signer));
+    AC_CHECK(!ac_manifest_signer_matches(&thumbprint, NULL));
 }
 
 /* JSON Lines logger shared by the Linux and macOS collectors. The tests write
@@ -2859,6 +2983,8 @@ static const AcPortableTestCase g_test_cases[] = {
     {"manifest_envelope_malformed", test_manifest_envelope_malformed},
     {"manifest_envelope_attributes", test_manifest_envelope_attributes},
     {"manifest_envelope_entry_grammar", test_manifest_envelope_entry_grammar},
+    {"manifest_publisher_pattern", test_manifest_publisher_pattern},
+    {"manifest_publisher_signer", test_manifest_publisher_signer},
     {"jsonl_log_chain", test_jsonl_log_chain},
     {"jsonl_log_placeholder", test_jsonl_log_placeholder},
     {"jsonl_log_write_failure", test_jsonl_log_write_failure},
