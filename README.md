@@ -131,22 +131,7 @@ SLSA provenance: [docs/verifying-releases.md](docs/verifying-releases.md).
 | **Security** | [Security model](docs/security-model.md) · [Verifying releases](docs/verifying-releases.md) · [Adversarial analysis](docs/adversarial-analysis.md) · [DragonBurn](docs/dragonburn-threat-analysis.md) · [Public CS2 cheats](docs/public-cs2-cheat-analysis.md) |
 | **Project** | [Testing](docs/testing.md) · [Layout](docs/repository-layout.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Support](SUPPORT.md) · [Project contract](docs/project-board.md) · [Wiki](docs/wiki/Home.md) · [Discussions](https://github.com/amandykovxd/anticheat/discussions) |
 
-## Contributing
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md), then pick a
-[`good first issue`](https://github.com/amandykovxd/anticheat/labels/good%20first%20issue)
-or [`help wanted`](https://github.com/amandykovxd/anticheat/labels/help%20wanted)
-task. Thanks to everyone who has contributed, including outside contributors
-[@kartikbhai23](https://github.com/kartikbhai23) ([#80](https://github.com/amandykovxd/anticheat/pull/80), Docker Compose receiver) and
-[@Bloemenstraat](https://github.com/Bloemenstraat) ([#88](https://github.com/amandykovxd/anticheat/pull/88), `.editorconfig`):
-
-<p>
-  <a href="https://github.com/amandykovxd"><img src="https://github.com/amandykovxd.png?size=120" width="60" height="60" alt="@amandykovxd" title="@amandykovxd"></a>
-  <a href="https://github.com/kartikbhai23"><img src="https://github.com/kartikbhai23.png?size=120" width="60" height="60" alt="@kartikbhai23" title="@kartikbhai23"></a>
-  <a href="https://github.com/Bloemenstraat"><img src="https://github.com/Bloemenstraat.png?size=120" width="60" height="60" alt="@Bloemenstraat" title="@Bloemenstraat"></a>
-</p>
-
-[All contributors](https://github.com/amandykovxd/anticheat/graphs/contributors)
+## Security and license
 
 Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 MIT licensed; see [LICENSE](LICENSE).
