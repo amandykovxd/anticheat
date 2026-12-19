@@ -916,7 +916,7 @@ static void ac_integrity_report_identity(
     AcScanStats *stats)
 {
     char digest[AC_SHA256_HEX_SIZE];
-    char extra[AC_MANIFEST_CONSTRAINT_JSON_SIZE + 512];
+    char extra[AC_MANIFEST_CONSTRAINT_JSON_SIZE + AC_MANIFEST_PUBLISHER_JSON_SIZE + 512];
 
     if (baseline->identity_reported) {
         return;
@@ -967,13 +967,31 @@ static void ac_integrity_report_identity(
         context->policy.manifest->trusted &&
         !baseline->manifest_reported) {
         const AcManifest *manifest = context->policy.manifest;
-        const AcManifestMatch match = ac_manifest_match(
+        AcManifestMatch match = ac_manifest_match(
             manifest,
             AC_MANIFEST_MODULE,
             target->directory,
             baseline->path,
             baseline->file_size,
             baseline->file_sha256);
+        char publisher[AC_MANIFEST_PUBLISHER_JSON_SIZE];
+
+        publisher[0] = '\0';
+        if (match == AC_MANIFEST_NOT_LISTED &&
+            ac_manifest_publisher_applies(manifest, AC_MANIFEST_MODULE, baseline->path)) {
+            AcAuthenticodeFileKey key;
+            AcAuthenticodeResult authenticode;
+
+            /* The identity of the file the baseline hashed; the check
+               opens the file again and refuses a different one. */
+            key.size = baseline->file_size;
+            key.write_time = baseline->file_time;
+            key.file_index = baseline->file_index;
+            key.volume_serial = baseline->volume_serial;
+            ac_authenticode_verify(baseline->path, &key, &authenticode);
+            match = ac_manifest_match_publisher(manifest, baseline->path, &authenticode);
+            ac_manifest_publisher_json(&authenticode, publisher, sizeof(publisher));
+        }
 
         if (match != AC_MANIFEST_AUTHORIZED) {
             char constraint[AC_MANIFEST_CONSTRAINT_JSON_SIZE];
@@ -986,12 +1004,13 @@ static void ac_integrity_report_identity(
             (void)snprintf(
                 extra,
                 sizeof(extra),
-                "\"file_sha256\":\"%s\",\"file_size\":%" PRIu64 ",%s"
+                "\"file_sha256\":\"%s\",\"file_size\":%" PRIu64 ",%s%s"
                 "\"manifest_sha256\":\"%s\","
                 "\"reason\":\"%s\",",
                 digest,
                 baseline->file_size,
                 constraint,
+                publisher,
                 manifest->file_sha256,
                 ac_manifest_match_reason(match, AC_MANIFEST_MODULE));
             ac_integrity_report_module_event(

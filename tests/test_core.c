@@ -2393,6 +2393,235 @@ static void test_integrity_reports_manifest_size_and_path(void)
     ac_test_integrity_teardown(&fixture);
 }
 
+/* Signed with tools/manifest_tool.py (seed 00..1f); tests/test_manifest_tool.py
+   checks the same signature. */
+static const char g_signed_manifest_publishers[] =
+    "ac-manifest-v2\n"
+    "application test-app\n"
+    "build-id cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdc"
+    "dcdcdcd\n"
+    "sequence 6\n"
+    "not-before 1700000000\n"
+    "not-after 1900000000\n"
+    "module 00000000000000000000000000000000000000000000000000000000000"
+    "00000 test.dll\n"
+    "publisher sha256:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+    "a5a5a5a5a5a5a5a vendor_*.dll\n"
+    "publisher subject:Acme%20Software%20Ltd. acme?.dll\n"
+    "signature ed25519 56475aa75463474c 3eeae237fd99ba43e47836f041e65c7"
+    "3651db0f8fd21b4be5d2ac726c63aae080c7921002a609893da4b9b18db8a530f"
+    "85d47fe8b964f29c084db3ecb6cba802\n";
+
+static void ac_test_authenticode_signer(
+    AcAuthenticodeResult *result,
+    uint8_t thumbprint_byte,
+    const char *subject)
+{
+    memset(result, 0, sizeof(*result));
+    result->state = AC_AUTHENTICODE_VERIFIED;
+    memset(result->signer.certificate_sha256, thumbprint_byte, AC_SHA256_DIGEST_SIZE);
+    (void)snprintf(result->signer.subject, sizeof(result->signer.subject), "%s", subject);
+}
+
+static void test_manifest_publisher_entries(void)
+{
+    AcManifest manifest;
+    AcManifestTrust trust;
+    uint8_t key[1][AC_ED25519_PUBLIC_KEY_SIZE];
+    uint8_t zero_digest[AC_SHA256_DIGEST_SIZE];
+    wchar_t path[MAX_PATH];
+    char json[AC_MANIFEST_PUBLISHER_JSON_SIZE];
+    AcAuthenticodeResult result;
+
+    ac_manifest_init(&manifest);
+    memset(zero_digest, 0, sizeof(zero_digest));
+    ac_test_signed_trust(&trust, key);
+    AC_CHECK(ac_temp_log_path(path, MAX_PATH, L"ac-manifest-publishers"));
+    AC_CHECK(ac_test_write_text_file(path, g_signed_manifest_publishers));
+    AC_CHECK(ac_manifest_load_signed(&manifest, path, &trust));
+    AC_CHECK(manifest.trusted && manifest.count == 1u && manifest.publisher_count == 2u);
+
+    /* Module entries keep their meaning; a module entry wins over a pattern. */
+    AC_CHECK(ac_manifest_match(
+        &manifest, AC_MANIFEST_MODULE, NULL, L"C:\\Game\\test.dll", 1u, zero_digest) ==
+        AC_MANIFEST_AUTHORIZED);
+    AC_CHECK(!ac_manifest_publisher_applies(&manifest, AC_MANIFEST_MODULE, L"C:\\Game\\test.dll"));
+    AC_CHECK(ac_manifest_publisher_applies(
+        &manifest, AC_MANIFEST_MODULE, L"C:\\Game\\bin\\VENDOR_audio.dll"));
+    AC_CHECK(ac_manifest_publisher_applies(&manifest, AC_MANIFEST_MODULE, L"C:\\Game\\acme1.dll"));
+    AC_CHECK(!ac_manifest_publisher_applies(&manifest, AC_MANIFEST_MODULE, L"C:\\Game\\acme.dll"));
+    AC_CHECK(!ac_manifest_publisher_applies(&manifest, AC_MANIFEST_MODULE, L"C:\\Game\\other.dll"));
+    /* Publisher entries apply to modules only. */
+    AC_CHECK(!ac_manifest_publisher_applies(
+        &manifest, AC_MANIFEST_DRIVER, L"C:\\Game\\vendor_audio.dll"));
+
+    /* Signed by the listed certificate, or by the listed subject. */
+    ac_test_authenticode_signer(&result, 0x5au, "Someone Else");
+    AC_CHECK(ac_manifest_match_publisher(&manifest, L"C:\\Game\\vendor_audio.dll", &result) ==
+             AC_MANIFEST_AUTHORIZED);
+    ac_test_authenticode_signer(&result, 0x11u, "Acme Software Ltd.");
+    AC_CHECK(ac_manifest_match_publisher(&manifest, L"C:\\Game\\acme1.dll", &result) ==
+             AC_MANIFEST_AUTHORIZED);
+
+    /* A rule authorizes only the modules its own pattern covers. */
+    AC_CHECK(ac_manifest_match_publisher(&manifest, L"C:\\Game\\vendor_audio.dll", &result) ==
+             AC_MANIFEST_PUBLISHER_MISMATCH);
+    ac_test_authenticode_signer(&result, 0x5au, "Someone Else");
+    AC_CHECK(ac_manifest_match_publisher(&manifest, L"C:\\Game\\acme1.dll", &result) ==
+             AC_MANIFEST_PUBLISHER_MISMATCH);
+    AC_CHECK(ac_manifest_match_publisher(&manifest, L"C:\\Game\\other.dll", &result) ==
+             AC_MANIFEST_NOT_LISTED);
+
+    /* Not verified: the signer fields are ignored. */
+    result.state = AC_AUTHENTICODE_UNSIGNED;
+    AC_CHECK(ac_manifest_match_publisher(&manifest, L"C:\\Game\\vendor_audio.dll", &result) ==
+             AC_MANIFEST_UNSIGNED);
+    result.state = AC_AUTHENTICODE_INVALID;
+    AC_CHECK(ac_manifest_match_publisher(&manifest, L"C:\\Game\\vendor_audio.dll", &result) ==
+             AC_MANIFEST_SIGNATURE_INVALID);
+    result.state = AC_AUTHENTICODE_UNVERIFIED;
+    result.status = 0x80070005u;
+    AC_CHECK(ac_manifest_match_publisher(&manifest, L"C:\\Game\\vendor_audio.dll", &result) ==
+             AC_MANIFEST_SIGNATURE_UNVERIFIED);
+    AC_CHECK(ac_manifest_match_publisher(&manifest, L"C:\\Game\\vendor_audio.dll", NULL) ==
+             AC_MANIFEST_NOT_LISTED);
+
+    AC_CHECK(strcmp(
+        ac_manifest_match_reason(AC_MANIFEST_PUBLISHER_MISMATCH, AC_MANIFEST_MODULE),
+        "manifest_publisher_mismatch") == 0);
+    AC_CHECK(strcmp(
+        ac_manifest_match_reason(AC_MANIFEST_UNSIGNED, AC_MANIFEST_MODULE),
+        "manifest_publisher_unsigned") == 0);
+    AC_CHECK(strcmp(
+        ac_manifest_match_reason(AC_MANIFEST_SIGNATURE_INVALID, AC_MANIFEST_MODULE),
+        "manifest_signature_invalid") == 0);
+    AC_CHECK(strcmp(
+        ac_manifest_match_reason(AC_MANIFEST_SIGNATURE_UNVERIFIED, AC_MANIFEST_MODULE),
+        "manifest_signature_unverified") == 0);
+    AC_CHECK(ac_manifest_violation_severity(AC_MANIFEST_PUBLISHER_MISMATCH) == AC_SEVERITY_HIGH);
+    AC_CHECK(ac_manifest_violation_severity(AC_MANIFEST_UNSIGNED) == AC_SEVERITY_HIGH);
+    AC_CHECK(ac_manifest_violation_severity(AC_MANIFEST_SIGNATURE_INVALID) == AC_SEVERITY_HIGH);
+    AC_CHECK(ac_manifest_violation_severity(AC_MANIFEST_SIGNATURE_UNVERIFIED) ==
+             AC_SEVERITY_MEDIUM);
+
+    ac_manifest_publisher_json(&result, json, sizeof(json));
+    AC_CHECK(strcmp(
+        json,
+        "\"signer_sha256\":null,\"signer_subject\":null,"
+        "\"authenticode_status\":\"0x80070005\",") == 0);
+    ac_test_authenticode_signer(&result, 0xabu, "Acme \"Quoted\"");
+    ac_manifest_publisher_json(&result, json, sizeof(json));
+    AC_CHECK(strcmp(
+        json,
+        "\"signer_sha256\":\"abababababababababababababababababababababababababababababababab\","
+        "\"signer_subject\":\"Acme \\\"Quoted\\\"\",\"authenticode_status\":\"0x00000000\",") == 0);
+
+    ac_manifest_free(&manifest);
+    AC_CHECK(manifest.publishers == NULL && manifest.publisher_count == 0u);
+    (void)_wremove(path);
+}
+
+static void test_authenticode_unsigned_module(void)
+{
+    AcIntegrityFixture fixture;
+    AcManifest manifest;
+    AcManifestEnvelopeEntry *rule;
+    AcAuthenticodeResult result;
+    AcAuthenticodeFileKey key;
+    BY_HANDLE_FILE_INFORMATION information;
+    AcScanStats stats;
+    const wchar_t *base_name;
+    HANDLE file;
+
+    /* WinVerifyTrust results map to states; unknown failures are telemetry. */
+    AC_CHECK(ac_authenticode_classify(0u) == AC_AUTHENTICODE_VERIFIED);
+    AC_CHECK(ac_authenticode_classify((uint32_t)TRUST_E_NOSIGNATURE) == AC_AUTHENTICODE_UNSIGNED);
+    AC_CHECK(ac_authenticode_classify((uint32_t)TRUST_E_BAD_DIGEST) == AC_AUTHENTICODE_INVALID);
+    AC_CHECK(ac_authenticode_classify((uint32_t)CERT_E_UNTRUSTEDROOT) == AC_AUTHENTICODE_INVALID);
+    AC_CHECK(ac_authenticode_classify((uint32_t)E_OUTOFMEMORY) == AC_AUTHENTICODE_UNVERIFIED);
+    AC_CHECK(ac_authenticode_classify(0x80070002u) == AC_AUTHENTICODE_UNVERIFIED);
+
+    ac_authenticode_cache_reset();
+    ac_authenticode_verify(L"C:\\definitely\\missing\\module.dll", NULL, &result);
+    AC_CHECK(result.state == AC_AUTHENTICODE_UNVERIFIED && result.status != 0u);
+    ac_authenticode_verify(NULL, NULL, &result);
+    AC_CHECK(result.state == AC_AUTHENTICODE_UNVERIFIED);
+
+    if (!ac_test_integrity_setup(&fixture, L"ac-manifest-publisher")) {
+        AC_CHECK(false);
+        ac_test_integrity_teardown(&fixture);
+        return;
+    }
+
+    /* The test executable carries no embedded signature. */
+    file = CreateFileW(
+        fixture.target.image_path, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    AC_CHECK(file != INVALID_HANDLE_VALUE);
+    memset(&key, 0, sizeof(key));
+    memset(&information, 0, sizeof(information));
+    if (file != INVALID_HANDLE_VALUE) {
+        AC_CHECK(GetFileInformationByHandle(file, &information) != FALSE);
+        key.size = ((uint64_t)information.nFileSizeHigh << 32) | information.nFileSizeLow;
+        key.write_time = ((uint64_t)information.ftLastWriteTime.dwHighDateTime << 32) |
+                         information.ftLastWriteTime.dwLowDateTime;
+        key.file_index = ((uint64_t)information.nFileIndexHigh << 32) |
+                         information.nFileIndexLow;
+        key.volume_serial = information.dwVolumeSerialNumber;
+        CloseHandle(file);
+    }
+    ac_authenticode_verify(fixture.target.image_path, &key, &result);
+    AC_CHECK(result.state == AC_AUTHENTICODE_UNSIGNED && !result.from_cache);
+    AC_CHECK(result.status == (uint32_t)TRUST_E_NOSIGNATURE);
+    ac_authenticode_verify(fixture.target.image_path, &key, &result);
+    AC_CHECK(result.state == AC_AUTHENTICODE_UNSIGNED && result.from_cache);
+
+    /* A key for another file version is refused, not cached. */
+    ac_authenticode_cache_reset();
+    key.size += 1u;
+    ac_authenticode_verify(fixture.target.image_path, &key, &result);
+    AC_CHECK(result.state == AC_AUTHENTICODE_UNVERIFIED && !result.from_cache);
+    ac_authenticode_verify(fixture.target.image_path, &key, &result);
+    AC_CHECK(!result.from_cache);
+
+    /* A publisher rule that covers the executable reports it as unsigned. */
+    ac_authenticode_cache_reset();
+    ac_manifest_init(&manifest);
+    rule = (AcManifestEnvelopeEntry *)calloc(1u, sizeof(*rule));
+    base_name = wcsrchr(fixture.target.image_path, L'\\');
+    base_name = base_name != NULL ? base_name + 1u : fixture.target.image_path;
+    AC_CHECK(rule != NULL);
+    if (rule != NULL) {
+        rule->kind = AC_MANIFEST_ENVELOPE_PUBLISHER;
+        rule->signer_kind = AC_MANIFEST_SIGNER_SHA256;
+        memset(rule->sha256, 0x5a, sizeof(rule->sha256));
+        AC_CHECK(ac_wide_to_utf8(base_name, rule->file_name, sizeof(rule->file_name)));
+        manifest.publishers = rule;
+        manifest.publisher_count = 1u;
+        manifest.publisher_capacity = 1u;
+        memset(manifest.file_sha256, 'a', AC_SHA256_HEX_SIZE - 1u);
+        manifest.trusted = true;
+        fixture.context->policy.manifest = &manifest;
+        memset(&stats, 0, sizeof(stats));
+        AC_CHECK(ac_scan_process(fixture.context, &fixture.target, 1u, &stats));
+        AC_CHECK(ac_test_log_contains_both(
+            fixture.log_path,
+            "\"severity\":\"high\",\"event\":\"module_manifest_violation\"",
+            "\"reason\":\"manifest_publisher_unsigned\""));
+        AC_CHECK(ac_test_log_contains_both(
+            fixture.log_path,
+            "\"reason\":\"manifest_publisher_unsigned\"",
+            "\"signer_sha256\":null,\"signer_subject\":null,"
+            "\"authenticode_status\":\"0x800b0100\""));
+        /* Other modules are matched by no rule and stay unlisted. */
+        AC_CHECK(ac_test_log_contains(fixture.log_path, "\"reason\":\"module_not_in_manifest\""));
+    }
+    ac_manifest_free(&manifest);
+    ac_test_integrity_teardown(&fixture);
+    ac_authenticode_cache_reset();
+}
+
 static void test_kernel_thread_start_correlation(void)
 {
     AcKernelClient client;
@@ -2880,6 +3109,8 @@ static const AcCoreTestCase g_test_cases[] = {
     {"manifest_integrity_violation", test_integrity_reports_manifest_violation},
     {"manifest_size_path", test_manifest_size_and_path_constraints},
     {"manifest_integrity_size_path", test_integrity_reports_manifest_size_and_path},
+    {"manifest_publisher_entries", test_manifest_publisher_entries},
+    {"manifest_publisher_unsigned", test_authenticode_unsigned_module},
     {"threat_process_indicators", test_threat_process_indicators},
     {"threat_device_indicators", test_threat_device_indicators},
     {"threat_posture_classification", test_threat_posture_classification},

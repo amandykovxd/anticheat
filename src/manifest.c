@@ -223,6 +223,72 @@ static bool ac_manifest_push(
     return true;
 }
 
+/* ASCII case-insensitive comparison of UTF-8 publisher patterns. */
+static bool ac_manifest_same_pattern(const char *left, const char *right)
+{
+    for (;; ++left, ++right) {
+        char a = *left;
+        char b = *right;
+
+        if (a >= 'A' && a <= 'Z') {
+            a = (char)(a - 'A' + 'a');
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b = (char)(b - 'A' + 'a');
+        }
+        if (a != b) {
+            return false;
+        }
+        if (a == '\0') {
+            return true;
+        }
+    }
+}
+
+/* One publisher entry per signer and pattern (case-insensitive). */
+static bool ac_manifest_push_publisher(
+    AcManifest *manifest,
+    const AcManifestEnvelopeEntry *entry)
+{
+    size_t index;
+
+    if (entry->kind != AC_MANIFEST_ENVELOPE_PUBLISHER ||
+        manifest->publisher_count > manifest->publisher_capacity ||
+        manifest->publisher_count >= AC_MANIFEST_MAX_ENTRIES) {
+        return false;
+    }
+    for (index = 0; index < manifest->publisher_count; ++index) {
+        const AcManifestEnvelopeEntry *existing = &manifest->publishers[index];
+
+        if (existing->signer_kind == entry->signer_kind &&
+            memcmp(existing->sha256, entry->sha256, sizeof(entry->sha256)) == 0 &&
+            strcmp(existing->subject, entry->subject) == 0 &&
+            ac_manifest_same_pattern(existing->file_name, entry->file_name)) {
+            return false;
+        }
+    }
+    if (manifest->publisher_count == manifest->publisher_capacity) {
+        const size_t new_capacity = manifest->publisher_capacity == 0
+            ? 8u
+            : manifest->publisher_capacity * 2u;
+        AcManifestEnvelopeEntry *candidate = (AcManifestEnvelopeEntry *)realloc(
+            manifest->publishers,
+            new_capacity * sizeof(*candidate));
+        if (candidate == NULL) {
+            return false;
+        }
+        manifest->publishers = candidate;
+        manifest->publisher_capacity = new_capacity;
+    }
+    if (manifest->publishers == NULL ||
+        manifest->publisher_count >= manifest->publisher_capacity) {
+        return false;
+    }
+    manifest->publishers[manifest->publisher_count] = *entry;
+    ++manifest->publisher_count;
+    return true;
+}
+
 void ac_manifest_init(AcManifest *manifest)
 {
     if (manifest != NULL) {
@@ -236,6 +302,7 @@ void ac_manifest_free(AcManifest *manifest)
         return;
     }
     free(manifest->entries);
+    free(manifest->publishers);
     ac_manifest_init(manifest);
 }
 
@@ -351,6 +418,9 @@ static bool ac_manifest_envelope_entry(
     void *user,
     const AcManifestEnvelopeEntry *entry)
 {
+    if (entry->kind == AC_MANIFEST_ENVELOPE_PUBLISHER) {
+        return ac_manifest_push_publisher((AcManifest *)user, entry);
+    }
     return ac_manifest_push(
         (AcManifest *)user,
         entry->kind == AC_MANIFEST_ENVELOPE_DRIVER
@@ -587,9 +657,126 @@ AcManifestMatch ac_manifest_match_hex(
         manifest, kind, application_root, path, file_size, digest);
 }
 
+/* The base name of `path` as UTF-8, or false when it does not fit. */
+static bool ac_manifest_base_name_utf8(
+    const wchar_t *path,
+    char output[AC_MANIFEST_ENVELOPE_FILE_NAME_SIZE * 3u])
+{
+    const wchar_t *base = ac_manifest_base_name(path);
+
+    return base[0] != L'\0' &&
+           ac_wide_to_utf8(base, output, AC_MANIFEST_ENVELOPE_FILE_NAME_SIZE * 3u);
+}
+
+bool ac_manifest_publisher_applies(
+    const AcManifest *manifest,
+    AcManifestKind kind,
+    const wchar_t *path)
+{
+    char name[AC_MANIFEST_ENVELOPE_FILE_NAME_SIZE * 3u];
+    size_t index;
+
+    if (manifest == NULL || !manifest->trusted || kind != AC_MANIFEST_MODULE ||
+        manifest->publisher_count == 0 ||
+        ac_manifest_lookup(manifest, kind, path) != NULL ||
+        !ac_manifest_base_name_utf8(path, name)) {
+        return false;
+    }
+    for (index = 0; index < manifest->publisher_count; ++index) {
+        if (ac_manifest_pattern_match(manifest->publishers[index].file_name, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+AcManifestMatch ac_manifest_match_publisher(
+    const AcManifest *manifest,
+    const wchar_t *path,
+    const AcAuthenticodeResult *result)
+{
+    char name[AC_MANIFEST_ENVELOPE_FILE_NAME_SIZE * 3u];
+    size_t index;
+
+    if (result == NULL ||
+        !ac_manifest_publisher_applies(manifest, AC_MANIFEST_MODULE, path) ||
+        !ac_manifest_base_name_utf8(path, name)) {
+        return AC_MANIFEST_NOT_LISTED;
+    }
+    switch (result->state) {
+    case AC_AUTHENTICODE_VERIFIED:
+        break;
+    case AC_AUTHENTICODE_UNSIGNED:
+        return AC_MANIFEST_UNSIGNED;
+    case AC_AUTHENTICODE_INVALID:
+        return AC_MANIFEST_SIGNATURE_INVALID;
+    case AC_AUTHENTICODE_UNVERIFIED:
+        return AC_MANIFEST_SIGNATURE_UNVERIFIED;
+    }
+    if (result->state != AC_AUTHENTICODE_VERIFIED) {
+        return AC_MANIFEST_SIGNATURE_UNVERIFIED;
+    }
+    for (index = 0; index < manifest->publisher_count; ++index) {
+        const AcManifestEnvelopeEntry *entry = &manifest->publishers[index];
+
+        if (ac_manifest_pattern_match(entry->file_name, name) &&
+            ac_manifest_signer_matches(entry, &result->signer)) {
+            return AC_MANIFEST_AUTHORIZED;
+        }
+    }
+    return AC_MANIFEST_PUBLISHER_MISMATCH;
+}
+
+void ac_manifest_publisher_json(
+    const AcAuthenticodeResult *result,
+    char *output,
+    size_t output_capacity)
+{
+    char thumbprint[AC_SHA256_HEX_SIZE];
+    char escaped[AC_MANIFEST_ENVELOPE_SUBJECT_SIZE * 6u];
+
+    if (output == NULL || output_capacity == 0) {
+        return;
+    }
+    output[0] = '\0';
+    if (result == NULL) {
+        return;
+    }
+    if (result->state != AC_AUTHENTICODE_VERIFIED) {
+        (void)snprintf(
+            output,
+            output_capacity,
+            "\"signer_sha256\":null,\"signer_subject\":null,"
+            "\"authenticode_status\":\"0x%08" PRIx32 "\",",
+            result->status);
+        return;
+    }
+    ac_sha256_to_hex(result->signer.certificate_sha256, thumbprint);
+    if (result->signer.subject[0] == '\0' ||
+        !ac_json_escape(result->signer.subject, escaped, sizeof(escaped))) {
+        (void)snprintf(
+            output,
+            output_capacity,
+            "\"signer_sha256\":\"%s\",\"signer_subject\":null,"
+            "\"authenticode_status\":\"0x%08" PRIx32 "\",",
+            thumbprint,
+            result->status);
+        return;
+    }
+    (void)snprintf(
+        output,
+        output_capacity,
+        "\"signer_sha256\":\"%s\",\"signer_subject\":\"%s\","
+        "\"authenticode_status\":\"0x%08" PRIx32 "\",",
+        thumbprint,
+        escaped,
+        result->status);
+}
+
 AcSeverity ac_manifest_violation_severity(AcManifestMatch match)
 {
-    return match == AC_MANIFEST_PATH_MISMATCH
+    return match == AC_MANIFEST_PATH_MISMATCH ||
+           match == AC_MANIFEST_SIGNATURE_UNVERIFIED
         ? AC_SEVERITY_MEDIUM
         : AC_SEVERITY_HIGH;
 }
@@ -649,6 +836,14 @@ const char *ac_manifest_match_reason(AcManifestMatch match, AcManifestKind kind)
         return "manifest_size_mismatch";
     case AC_MANIFEST_PATH_MISMATCH:
         return "manifest_path_mismatch";
+    case AC_MANIFEST_PUBLISHER_MISMATCH:
+        return "manifest_publisher_mismatch";
+    case AC_MANIFEST_UNSIGNED:
+        return "manifest_publisher_unsigned";
+    case AC_MANIFEST_SIGNATURE_INVALID:
+        return "manifest_signature_invalid";
+    case AC_MANIFEST_SIGNATURE_UNVERIFIED:
+        return "manifest_signature_unverified";
     case AC_MANIFEST_NOT_LISTED:
         break;
     }
