@@ -22,7 +22,7 @@ typedef enum AcManifestMatch {
     AC_MANIFEST_PATH_MISMATCH = 4,
     /* Publisher entries: the module is validly signed by someone else, */
     AC_MANIFEST_PUBLISHER_MISMATCH = 5,
-    /* has no embedded Authenticode signature, */
+    /* has no Authenticode signature, embedded or from a catalog, */
     AC_MANIFEST_UNSIGNED = 6,
     /* has a signature that does not verify or chains to no trusted root, */
     AC_MANIFEST_SIGNATURE_INVALID = 7,
@@ -135,11 +135,24 @@ typedef enum AcAuthenticodeState {
 } AcAuthenticodeState;
 
 /*
- * `status` is the WinVerifyTrust result (an HRESULT; 0 when verified).
- * `signer` is filled only when `state` is AC_AUTHENTICODE_VERIFIED.
+ * The signature an Authenticode result describes: the file's own (embedded)
+ * signature, or the signature of a system catalog that lists the file's
+ * hash. NONE when neither was found or the check stopped before either.
+ */
+typedef enum AcAuthenticodeSource {
+    AC_AUTHENTICODE_SOURCE_NONE = 0,
+    AC_AUTHENTICODE_SOURCE_EMBEDDED = 1,
+    AC_AUTHENTICODE_SOURCE_CATALOG = 2
+} AcAuthenticodeSource;
+
+/*
+ * `status` is the WinVerifyTrust result (an HRESULT; 0 when verified), or
+ * the error of the step that stopped the check. `signer` is filled only when
+ * `state` is AC_AUTHENTICODE_VERIFIED.
  */
 typedef struct AcAuthenticodeResult {
     AcAuthenticodeState state;
+    AcAuthenticodeSource source;
     uint32_t status;
     bool from_cache;
     AcManifestSigner signer;
@@ -175,11 +188,16 @@ AcManifestMatch ac_manifest_match_publisher(
     const AcAuthenticodeResult *result);
 
 /*
- * Verifies the embedded Authenticode signature of `path` with WinVerifyTrust
- * in user mode, without network retrieval or revocation checks. The file is
- * opened once and its identity must equal `key`, otherwise the result is
- * AC_AUTHENTICODE_UNVERIFIED. Results are cached by `key` (a bounded,
- * process-wide cache); a NULL key disables the cache.
+ * Verifies the Authenticode signature of `path` with WinVerifyTrust in user
+ * mode, without network retrieval or revocation checks. The embedded
+ * signature is checked first; a file without one is looked up in the system
+ * catalog database by its SHA-256 Authenticode hash, and the first catalog
+ * that lists it is verified instead. No catalog listing it leaves the file
+ * AC_AUTHENTICODE_UNSIGNED; a lookup that fails makes it
+ * AC_AUTHENTICODE_UNVERIFIED. The file is opened once and its identity must
+ * equal `key`, otherwise the result is AC_AUTHENTICODE_UNVERIFIED. Results
+ * are cached by `key` (a bounded, process-wide cache); a NULL key disables
+ * the cache.
  */
 void ac_authenticode_verify(
     const wchar_t *path,

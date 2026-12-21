@@ -727,6 +727,20 @@ AcManifestMatch ac_manifest_match_publisher(
     return AC_MANIFEST_PUBLISHER_MISMATCH;
 }
 
+/* JSON value of `signature_source`: the signature a result describes. */
+static const char *ac_authenticode_source_json(AcAuthenticodeSource source)
+{
+    switch (source) {
+    case AC_AUTHENTICODE_SOURCE_EMBEDDED:
+        return "\"embedded\"";
+    case AC_AUTHENTICODE_SOURCE_CATALOG:
+        return "\"catalog\"";
+    case AC_AUTHENTICODE_SOURCE_NONE:
+        break;
+    }
+    return "null";
+}
+
 void ac_manifest_publisher_json(
     const AcAuthenticodeResult *result,
     char *output,
@@ -747,8 +761,9 @@ void ac_manifest_publisher_json(
             output,
             output_capacity,
             "\"signer_sha256\":null,\"signer_subject\":null,"
-            "\"authenticode_status\":\"0x%08" PRIx32 "\",",
-            result->status);
+            "\"authenticode_status\":\"0x%08" PRIx32 "\",\"signature_source\":%s,",
+            result->status,
+            ac_authenticode_source_json(result->source));
         return;
     }
     ac_sha256_to_hex(result->signer.certificate_sha256, thumbprint);
@@ -758,19 +773,21 @@ void ac_manifest_publisher_json(
             output,
             output_capacity,
             "\"signer_sha256\":\"%s\",\"signer_subject\":null,"
-            "\"authenticode_status\":\"0x%08" PRIx32 "\",",
+            "\"authenticode_status\":\"0x%08" PRIx32 "\",\"signature_source\":%s,",
             thumbprint,
-            result->status);
+            result->status,
+            ac_authenticode_source_json(result->source));
         return;
     }
     (void)snprintf(
         output,
         output_capacity,
         "\"signer_sha256\":\"%s\",\"signer_subject\":\"%s\","
-        "\"authenticode_status\":\"0x%08" PRIx32 "\",",
+        "\"authenticode_status\":\"0x%08" PRIx32 "\",\"signature_source\":%s,",
         thumbprint,
         escaped,
-        result->status);
+        result->status,
+        ac_authenticode_source_json(result->source));
 }
 
 AcSeverity ac_manifest_violation_severity(AcManifestMatch match)
