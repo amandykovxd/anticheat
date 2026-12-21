@@ -10,6 +10,11 @@
 #include <wchar.h>
 
 static int g_failures = 0;
+/* Set by a test case that cannot run on this host (see AC_TEST_SKIPPED). */
+static const char *g_skip_reason = NULL;
+
+/* Exit code of a skipped test case; CTest reports it as skipped. */
+#define AC_TEST_SKIPPED 77
 
 #define AC_CHECK(expression)                                                   \
     do {                                                                       \
@@ -2654,6 +2659,168 @@ static void test_authenticode_unsigned_module(void)
     ac_authenticode_cache_reset();
 }
 
+/*
+ * Scans this process with `rule` as the manifest's only entry, after
+ * emptying the Authenticode cache so that the scan checks signatures itself.
+ * The caller reads the fixture's log and tears the fixture down.
+ */
+static bool ac_test_scan_with_publisher_rule(
+    AcIntegrityFixture *fixture,
+    const wchar_t *stem,
+    const AcManifestEnvelopeEntry *rule)
+{
+    AcManifest manifest;
+    AcScanStats stats;
+    bool scanned;
+
+    if (!ac_test_integrity_setup(fixture, stem)) {
+        return false;
+    }
+    ac_manifest_init(&manifest);
+    manifest.publishers = (AcManifestEnvelopeEntry *)malloc(sizeof(*manifest.publishers));
+    if (manifest.publishers == NULL) {
+        return false;
+    }
+    manifest.publishers[0] = *rule;
+    manifest.publisher_count = 1u;
+    manifest.publisher_capacity = 1u;
+    memset(manifest.file_sha256, 'a', AC_SHA256_HEX_SIZE - 1u);
+    manifest.trusted = true;
+    ac_authenticode_cache_reset();
+    fixture->context->policy.manifest = &manifest;
+    memset(&stats, 0, sizeof(stats));
+    scanned = ac_scan_process(fixture->context, &fixture->target, 1u, &stats);
+    fixture->context->policy.manifest = NULL;
+    ac_manifest_free(&manifest);
+    return scanned;
+}
+
+/* The integrity baseline of the loaded module whose file name is `name`. */
+static const AcIntegrityBaseline *ac_test_find_baseline_by_name(
+    const AcContext *context,
+    const wchar_t *name)
+{
+    size_t index;
+
+    for (index = 0; index < context->integrity.count; ++index) {
+        const AcIntegrityBaseline *baseline = &context->integrity.items[index];
+        const wchar_t *base = wcsrchr(baseline->path, L'\\');
+
+        base = base != NULL ? base + 1u : baseline->path;
+        if (_wcsicmp(base, name) == 0) {
+            return baseline;
+        }
+    }
+    return NULL;
+}
+
+/*
+ * Most Windows system DLLs have no embedded signature: a catalog in the
+ * system catalog database signs them. Every candidate is imported by this
+ * executable, so it is also a loaded module that the scans below check. The
+ * case is skipped when no candidate is loaded without an embedded signature.
+ */
+static void test_authenticode_catalog_signed_module(void)
+{
+    static const wchar_t *const candidates[] = {
+        L"kernel32.dll", L"advapi32.dll", L"user32.dll", L"crypt32.dll", L"wintrust.dll"
+    };
+    AcIntegrityFixture fixture;
+    AcManifest manifest;
+    AcManifestEnvelopeEntry rule;
+    AcAuthenticodeResult result;
+    AcAuthenticodeResult cached;
+    AcAuthenticodeFileKey key;
+    const AcIntegrityBaseline *baseline;
+    wchar_t path[MAX_PATH];
+    char json[AC_MANIFEST_PUBLISHER_JSON_SIZE];
+    const wchar_t *name = NULL;
+    size_t index;
+
+    ac_authenticode_cache_reset();
+    memset(&result, 0, sizeof(result));
+    path[0] = L'\0';
+    for (index = 0; index < sizeof(candidates) / sizeof(candidates[0]); ++index) {
+        const HMODULE module = GetModuleHandleW(candidates[index]);
+        const DWORD length = module != NULL ? GetModuleFileNameW(module, path, MAX_PATH) : 0u;
+
+        if (length == 0u || length >= MAX_PATH || !ac_test_authenticode_key(path, &key)) {
+            continue;
+        }
+        ac_authenticode_verify(path, &key, &result);
+        if (result.source != AC_AUTHENTICODE_SOURCE_EMBEDDED) {
+            name = candidates[index];
+            break;
+        }
+    }
+    if (name == NULL) {
+        g_skip_reason = "every candidate system DLL is missing or has an embedded signature";
+        return;
+    }
+    printf(
+        "%ls: state %d, source %d, status 0x%08lx, signer \"%s\"\n",
+        path,
+        (int)result.state,
+        (int)result.source,
+        (unsigned long)result.status,
+        result.signer.subject);
+
+    /* No embedded signature, so a Microsoft catalog signs it. */
+    AC_CHECK(result.state == AC_AUTHENTICODE_VERIFIED);
+    AC_CHECK(result.source == AC_AUTHENTICODE_SOURCE_CATALOG);
+    AC_CHECK(result.status == 0u && !result.from_cache);
+    AC_CHECK(strncmp(result.signer.subject, "Microsoft ", 10u) == 0);
+    ac_authenticode_verify(path, &key, &cached);
+    AC_CHECK(cached.from_cache && cached.state == AC_AUTHENTICODE_VERIFIED);
+    AC_CHECK(cached.source == AC_AUTHENTICODE_SOURCE_CATALOG);
+    AC_CHECK(memcmp(&cached.signer, &result.signer, sizeof(cached.signer)) == 0);
+    ac_manifest_publisher_json(&result, json, sizeof(json));
+    AC_CHECK(strstr(
+        json,
+        "\"authenticode_status\":\"0x00000000\",\"signature_source\":\"catalog\",") != NULL);
+
+    /* The catalog signer is matched like an embedded one. */
+    memset(&rule, 0, sizeof(rule));
+    rule.kind = AC_MANIFEST_ENVELOPE_PUBLISHER;
+    rule.signer_kind = AC_MANIFEST_SIGNER_SUBJECT;
+    (void)snprintf(rule.subject, sizeof(rule.subject), "%s", result.signer.subject);
+    AC_CHECK(ac_wide_to_utf8(name, rule.file_name, sizeof(rule.file_name)));
+    ac_manifest_init(&manifest);
+    manifest.publishers = &rule;
+    manifest.publisher_count = 1u;
+    manifest.publisher_capacity = 1u;
+    manifest.trusted = true;
+    AC_CHECK(ac_manifest_match_publisher(&manifest, path, &result) == AC_MANIFEST_AUTHORIZED);
+    rule.signer_kind = AC_MANIFEST_SIGNER_SHA256;
+    memcpy(rule.sha256, result.signer.certificate_sha256, sizeof(rule.sha256));
+    AC_CHECK(ac_manifest_match_publisher(&manifest, path, &result) == AC_MANIFEST_AUTHORIZED);
+    rule.sha256[0] ^= 0xffu;
+    AC_CHECK(ac_manifest_match_publisher(&manifest, path, &result) ==
+             AC_MANIFEST_PUBLISHER_MISMATCH);
+    /* `manifest` borrows `rule` and owns nothing, so it is not freed. */
+
+    /* End to end, a scan authorizes the module through its catalog... */
+    rule.signer_kind = AC_MANIFEST_SIGNER_SUBJECT;
+    AC_CHECK(ac_test_scan_with_publisher_rule(&fixture, L"ac-manifest-catalog", &rule));
+    if (fixture.context != NULL) {
+        baseline = ac_test_find_baseline_by_name(fixture.context, name);
+        AC_CHECK(baseline != NULL && baseline->manifest_reported);
+    }
+    AC_CHECK(!ac_test_log_contains(fixture.log_path, "\"reason\":\"manifest_publisher_"));
+    AC_CHECK(!ac_test_log_contains(fixture.log_path, "\"reason\":\"manifest_signature_"));
+    ac_test_integrity_teardown(&fixture);
+
+    /* ...and reports a catalog signer that no entry names. */
+    rule.signer_kind = AC_MANIFEST_SIGNER_SHA256;
+    AC_CHECK(ac_test_scan_with_publisher_rule(&fixture, L"ac-manifest-catalog-other", &rule));
+    AC_CHECK(ac_test_log_contains_both(
+        fixture.log_path,
+        "\"reason\":\"manifest_publisher_mismatch\"",
+        "\"authenticode_status\":\"0x00000000\",\"signature_source\":\"catalog\","));
+    ac_test_integrity_teardown(&fixture);
+    ac_authenticode_cache_reset();
+}
+
 static void test_kernel_thread_start_correlation(void)
 {
     AcKernelClient client;
@@ -3143,6 +3310,7 @@ static const AcCoreTestCase g_test_cases[] = {
     {"manifest_integrity_size_path", test_integrity_reports_manifest_size_and_path},
     {"manifest_publisher_entries", test_manifest_publisher_entries},
     {"manifest_publisher_unsigned", test_authenticode_unsigned_module},
+    {"manifest_publisher_catalog", test_authenticode_catalog_signed_module},
     {"threat_process_indicators", test_threat_process_indicators},
     {"threat_device_indicators", test_threat_device_indicators},
     {"threat_posture_classification", test_threat_posture_classification},
@@ -3169,6 +3337,7 @@ int main(int argc, char **argv)
         }
 
         g_failures = 0;
+        g_skip_reason = NULL;
         test_case->function();
 
         if (g_failures != 0) {
@@ -3178,6 +3347,10 @@ int main(int argc, char **argv)
                 g_failures,
                 test_case->name);
             return 1;
+        }
+        if (g_skip_reason != NULL) {
+            printf("core.%s skipped: %s\n", test_case->name, g_skip_reason);
+            return AC_TEST_SKIPPED;
         }
 
         printf("core.%s passed\n", test_case->name);
