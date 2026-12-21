@@ -18,7 +18,7 @@ Install a rule with authenticated `POST /v1/rules`:
   "version": 1,
   "required_events": [
     "kernel_thread_start_unlinked",
-    "executable_private_region"
+    "suspicious_executable_region"
   ],
   "window_events": 4096,
   "outcome": "suspicious_session",
