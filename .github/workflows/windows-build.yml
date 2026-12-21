@@ -175,8 +175,8 @@ jobs:
               Out-String |
               ConvertFrom-Json
           )
-          if ($inventory.tests.Count -ne 108) {
-            throw "Expected 108 independent tests, found $($inventory.tests.Count)"
+          if ($inventory.tests.Count -ne 109) {
+            throw "Expected 109 independent tests, found $($inventory.tests.Count)"
           }
 
       - name: Test

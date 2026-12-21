@@ -34,6 +34,23 @@ that made the change.
 
 ### Added
 
+- **Catalog-signed modules match publisher entries** (part of
+  [#44](https://github.com/amandykovxd/anticheat/issues/44)). A module
+  without an embedded Authenticode signature, as most Windows system DLLs
+  are, is now looked up in the system catalog database by its SHA-256
+  Authenticode hash, and the first catalog that lists it is verified with
+  `WinVerifyTrust` under the same rules as an embedded signature: no
+  network or revocation lookups, the file identity re-checked, the result
+  cached by it. The catalog's signer is matched like an embedded one, so
+  `publisher subject:Microsoft%20Windows kernel32.dll` authorizes that DLL
+  instead of reporting it as `manifest_publisher_unsigned`. Publisher
+  events gain `signature_source` (`embedded`, `catalog` or `null`). A
+  lookup that fails is reported as `manifest_signature_unverified`
+  (`medium`) and never authorizes a module; catalogs that list only SHA-1
+  hashes are not used. The new `core.manifest_publisher_catalog` test
+  checks a catalog-signed system DLL on the Windows runners and is skipped
+  where there is none
+  ([#99](https://github.com/amandykovxd/anticheat/pull/99)).
 - **Publisher entries in `ac-manifest-v2`** (part of
   [#44](https://github.com/amandykovxd/anticheat/issues/44)). A
   `publisher sha256:<certificate-sha256> <pattern>` or
@@ -49,7 +66,7 @@ that made the change.
   `authenticode_status`. A `module` entry for the same file still wins.
   `tools/manifest_tool.py` signs the new lines and the shared entry-grammar
   fixture covers them in C and Python. Manifests without publisher entries
-  are unchanged; catalog signatures are not checked yet
+  are unchanged
   ([#98](https://github.com/amandykovxd/anticheat/pull/98)).
 - **Module integrity covers control-flow tables, guard pointers and hot
   patches** (closes [#13](https://github.com/amandykovxd/anticheat/issues/13)).

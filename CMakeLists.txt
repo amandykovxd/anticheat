@@ -551,6 +551,7 @@ if(BUILD_TESTING)
         manifest_integrity_size_path
         manifest_publisher_entries
         manifest_publisher_unsigned
+        manifest_publisher_catalog
         threat_process_indicators
         threat_device_indicators
         threat_posture_classification
@@ -562,9 +563,11 @@ if(BUILD_TESTING)
             NAME "core.${test_case}"
             COMMAND anticheat_tests "${test_case}"
         )
+        # A case that cannot run on the host (for example one that needs a
+        # catalog-signed system DLL) exits with 77 and is reported as skipped.
         set_tests_properties(
             "core.${test_case}"
-            PROPERTIES LABELS "core;windows" TIMEOUT 90
+            PROPERTIES LABELS "core;windows" TIMEOUT 90 SKIP_RETURN_CODE 77
         )
     endforeach()
 

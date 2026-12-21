@@ -499,13 +499,17 @@ void ac_manifest_constraint_json(
     char *output,
     size_t output_capacity);
 
-/* Room for the signer_* and authenticode_status members of a publisher violation. */
-#define AC_MANIFEST_PUBLISHER_JSON_SIZE (AC_MANIFEST_ENVELOPE_SUBJECT_SIZE * 6u + 192u)
+/*
+ * Room for the signer_*, authenticode_status and signature_source members of
+ * a publisher violation.
+ */
+#define AC_MANIFEST_PUBLISHER_JSON_SIZE (AC_MANIFEST_ENVELOPE_SUBJECT_SIZE * 6u + 256u)
 
 /*
- * Writes `"signer_sha256":...,"signer_subject":...,"authenticode_status":"0x..",`
- * for a publisher decision; the signer members are null unless the
- * signature verified.
+ * Writes `"signer_sha256":...,"signer_subject":...,"authenticode_status":"0x..",
+ * "signature_source":...,` for a publisher decision; the signer members are
+ * null unless the signature verified, and signature_source is "embedded",
+ * "catalog" or null (no signature found, or the check stopped first).
  */
 void ac_manifest_publisher_json(
     const AcAuthenticodeResult *result,

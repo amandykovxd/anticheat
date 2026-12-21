@@ -10,6 +10,11 @@
 #include <wchar.h>
 
 static int g_failures = 0;
+/* Set by a test case that cannot run on this host (see AC_TEST_SKIPPED). */
+static const char *g_skip_reason = NULL;
+
+/* Exit code of a skipped test case; CTest reports it as skipped. */
+#define AC_TEST_SKIPPED 77
 
 #define AC_CHECK(expression)                                                   \
     do {                                                                       \
@@ -2508,17 +2513,64 @@ static void test_manifest_publisher_entries(void)
     AC_CHECK(strcmp(
         json,
         "\"signer_sha256\":null,\"signer_subject\":null,"
-        "\"authenticode_status\":\"0x80070005\",") == 0);
+        "\"authenticode_status\":\"0x80070005\",\"signature_source\":null,") == 0);
     ac_test_authenticode_signer(&result, 0xabu, "Acme \"Quoted\"");
+    result.source = AC_AUTHENTICODE_SOURCE_EMBEDDED;
     ac_manifest_publisher_json(&result, json, sizeof(json));
     AC_CHECK(strcmp(
         json,
         "\"signer_sha256\":\"abababababababababababababababababababababababababababababababab\","
-        "\"signer_subject\":\"Acme \\\"Quoted\\\"\",\"authenticode_status\":\"0x00000000\",") == 0);
+        "\"signer_subject\":\"Acme \\\"Quoted\\\"\",\"authenticode_status\":\"0x00000000\","
+        "\"signature_source\":\"embedded\",") == 0);
+    /* A catalog signature reads the same; only the source differs. */
+    ac_test_authenticode_signer(&result, 0xcdu, "");
+    result.source = AC_AUTHENTICODE_SOURCE_CATALOG;
+    AC_CHECK(ac_manifest_match_publisher(&manifest, L"C:\\Game\\acme1.dll", &result) ==
+             AC_MANIFEST_PUBLISHER_MISMATCH);
+    ac_manifest_publisher_json(&result, json, sizeof(json));
+    AC_CHECK(strcmp(
+        json,
+        "\"signer_sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\","
+        "\"signer_subject\":null,\"authenticode_status\":\"0x00000000\","
+        "\"signature_source\":\"catalog\",") == 0);
+    ac_test_authenticode_signer(&result, 0x5au, "Microsoft Windows");
+    result.source = AC_AUTHENTICODE_SOURCE_CATALOG;
+    AC_CHECK(ac_manifest_match_publisher(&manifest, L"C:\\Game\\vendor_audio.dll", &result) ==
+             AC_MANIFEST_AUTHORIZED);
 
     ac_manifest_free(&manifest);
     AC_CHECK(manifest.publishers == NULL && manifest.publisher_count == 0u);
     (void)_wremove(path);
+}
+
+/* The file identity of `path`, as the integrity baseline records it. */
+static bool ac_test_authenticode_key(const wchar_t *path, AcAuthenticodeFileKey *key)
+{
+    BY_HANDLE_FILE_INFORMATION information;
+    HANDLE file;
+    bool queried;
+
+    memset(key, 0, sizeof(*key));
+    file = CreateFileW(
+        path, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    memset(&information, 0, sizeof(information));
+    queried = GetFileInformationByHandle(file, &information) != FALSE;
+    CloseHandle(file);
+    if (!queried) {
+        return false;
+    }
+    key->size = ((uint64_t)information.nFileSizeHigh << 32) | information.nFileSizeLow;
+    key->write_time = ((uint64_t)information.ftLastWriteTime.dwHighDateTime << 32) |
+                      information.ftLastWriteTime.dwLowDateTime;
+    key->file_index = ((uint64_t)information.nFileIndexHigh << 32) |
+                      information.nFileIndexLow;
+    key->volume_serial = information.dwVolumeSerialNumber;
+    return true;
 }
 
 static void test_authenticode_unsigned_module(void)
@@ -2528,10 +2580,8 @@ static void test_authenticode_unsigned_module(void)
     AcManifestEnvelopeEntry *rule;
     AcAuthenticodeResult result;
     AcAuthenticodeFileKey key;
-    BY_HANDLE_FILE_INFORMATION information;
     AcScanStats stats;
     const wchar_t *base_name;
-    HANDLE file;
 
     /* WinVerifyTrust results map to states; unknown failures are telemetry. */
     AC_CHECK(ac_authenticode_classify(0u) == AC_AUTHENTICODE_VERIFIED);
@@ -2553,29 +2603,16 @@ static void test_authenticode_unsigned_module(void)
         return;
     }
 
-    /* The test executable carries no embedded signature. */
-    file = CreateFileW(
-        fixture.target.image_path, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    AC_CHECK(file != INVALID_HANDLE_VALUE);
-    memset(&key, 0, sizeof(key));
-    memset(&information, 0, sizeof(information));
-    if (file != INVALID_HANDLE_VALUE) {
-        AC_CHECK(GetFileInformationByHandle(file, &information) != FALSE);
-        key.size = ((uint64_t)information.nFileSizeHigh << 32) | information.nFileSizeLow;
-        key.write_time = ((uint64_t)information.ftLastWriteTime.dwHighDateTime << 32) |
-                         information.ftLastWriteTime.dwLowDateTime;
-        key.file_index = ((uint64_t)information.nFileIndexHigh << 32) |
-                         information.nFileIndexLow;
-        key.volume_serial = information.dwVolumeSerialNumber;
-        CloseHandle(file);
-    }
+    /* The test executable carries no embedded signature and no catalog
+       lists it, so it stays unsigned after the catalog lookup. */
+    AC_CHECK(ac_test_authenticode_key(fixture.target.image_path, &key));
     ac_authenticode_verify(fixture.target.image_path, &key, &result);
     AC_CHECK(result.state == AC_AUTHENTICODE_UNSIGNED && !result.from_cache);
     AC_CHECK(result.status == (uint32_t)TRUST_E_NOSIGNATURE);
+    AC_CHECK(result.source == AC_AUTHENTICODE_SOURCE_NONE);
     ac_authenticode_verify(fixture.target.image_path, &key, &result);
     AC_CHECK(result.state == AC_AUTHENTICODE_UNSIGNED && result.from_cache);
+    AC_CHECK(result.source == AC_AUTHENTICODE_SOURCE_NONE);
 
     /* A key for another file version is refused, not cached. */
     ac_authenticode_cache_reset();
@@ -2613,12 +2650,320 @@ static void test_authenticode_unsigned_module(void)
             fixture.log_path,
             "\"reason\":\"manifest_publisher_unsigned\"",
             "\"signer_sha256\":null,\"signer_subject\":null,"
-            "\"authenticode_status\":\"0x800b0100\""));
+            "\"authenticode_status\":\"0x800b0100\",\"signature_source\":null,"));
         /* Other modules are matched by no rule and stay unlisted. */
         AC_CHECK(ac_test_log_contains(fixture.log_path, "\"reason\":\"module_not_in_manifest\""));
     }
     ac_manifest_free(&manifest);
     ac_test_integrity_teardown(&fixture);
+    ac_authenticode_cache_reset();
+}
+
+/*
+ * Scans this process with `rule` as the manifest's only entry, after
+ * emptying the Authenticode cache so that the scan checks signatures itself.
+ * The caller reads the fixture's log and tears the fixture down.
+ */
+static bool ac_test_scan_with_publisher_rule(
+    AcIntegrityFixture *fixture,
+    const wchar_t *stem,
+    const AcManifestEnvelopeEntry *rule)
+{
+    AcManifest manifest;
+    AcScanStats stats;
+    bool scanned;
+
+    if (!ac_test_integrity_setup(fixture, stem)) {
+        return false;
+    }
+    ac_manifest_init(&manifest);
+    manifest.publishers = (AcManifestEnvelopeEntry *)malloc(sizeof(*manifest.publishers));
+    if (manifest.publishers == NULL) {
+        return false;
+    }
+    manifest.publishers[0] = *rule;
+    manifest.publisher_count = 1u;
+    manifest.publisher_capacity = 1u;
+    memset(manifest.file_sha256, 'a', AC_SHA256_HEX_SIZE - 1u);
+    manifest.trusted = true;
+    ac_authenticode_cache_reset();
+    fixture->context->policy.manifest = &manifest;
+    memset(&stats, 0, sizeof(stats));
+    scanned = ac_scan_process(fixture->context, &fixture->target, 1u, &stats);
+    fixture->context->policy.manifest = NULL;
+    ac_manifest_free(&manifest);
+    return scanned;
+}
+
+/* The integrity baseline of the loaded module whose file name is `name`. */
+static const AcIntegrityBaseline *ac_test_find_baseline_by_name(
+    const AcContext *context,
+    const wchar_t *name)
+{
+    size_t index;
+
+    for (index = 0; index < context->integrity.count; ++index) {
+        const AcIntegrityBaseline *baseline = &context->integrity.items[index];
+        const wchar_t *base = wcsrchr(baseline->path, L'\\');
+
+        base = base != NULL ? base + 1u : baseline->path;
+        if (_wcsicmp(base, name) == 0) {
+            return baseline;
+        }
+    }
+    return NULL;
+}
+
+/*
+ * True when the PE image at `path` has no certificate table, so it carries
+ * no embedded signature. Reads only the headers.
+ */
+static bool ac_test_pe_without_certificates(const wchar_t *path)
+{
+    uint8_t headers[4096];
+    DWORD read = 0;
+    uint32_t nt;
+    uint32_t directories;
+    uint32_t count_offset;
+    uint32_t security_offset;
+    uint16_t magic;
+    uint32_t count;
+    uint32_t size;
+    HANDLE file;
+
+    file = CreateFileW(
+        path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    if (!ReadFile(file, headers, (DWORD)sizeof(headers), &read, NULL)) {
+        read = 0;
+    }
+    CloseHandle(file);
+    if (read < 0x40u || headers[0] != 'M' || headers[1] != 'Z') {
+        return false;
+    }
+    memcpy(&nt, headers + 0x3cu, sizeof(nt));
+    if (nt > read - 24u || memcmp(headers + nt, "PE\0\0", 4u) != 0) {
+        return false;
+    }
+    memcpy(&magic, headers + nt + 24u, sizeof(magic));
+    if (magic == 0x10bu) {
+        count_offset = nt + 24u + 92u;
+        directories = nt + 24u + 96u;
+    } else if (magic == 0x20bu) {
+        count_offset = nt + 24u + 108u;
+        directories = nt + 24u + 112u;
+    } else {
+        return false;
+    }
+    security_offset = directories + 4u * 8u;
+    if (security_offset + 8u > read) {
+        return false;
+    }
+    memcpy(&count, headers + count_offset, sizeof(count));
+    memcpy(&size, headers + security_offset + 4u, sizeof(size));
+    return count > 4u && size == 0u;
+}
+
+/*
+ * Looks for a catalog-signed DLL. First the system DLLs this executable
+ * imports, then every DLL in the system directory that has no certificate
+ * table. `*unsigned_seen` counts files without an embedded signature that did
+ * not verify through a catalog. On success `path` and `result` describe the
+ * file and `*loaded` tells whether it was already a module of this process.
+ */
+static bool ac_test_find_catalog_signed_dll(
+    wchar_t path[MAX_PATH],
+    AcAuthenticodeFileKey *key,
+    AcAuthenticodeResult *result,
+    bool *loaded,
+    unsigned int *unsigned_seen)
+{
+    static const wchar_t *const imported[] = {
+        L"kernel32.dll", L"advapi32.dll", L"user32.dll", L"crypt32.dll", L"wintrust.dll"
+    };
+    wchar_t directory[MAX_PATH];
+    wchar_t pattern[MAX_PATH];
+    WIN32_FIND_DATAW found;
+    HANDLE search;
+    unsigned int verified = 0;
+    size_t index;
+    UINT length;
+
+    *unsigned_seen = 0;
+    for (index = 0; index < sizeof(imported) / sizeof(imported[0]); ++index) {
+        const HMODULE module = GetModuleHandleW(imported[index]);
+        const DWORD written = module != NULL ? GetModuleFileNameW(module, path, MAX_PATH) : 0u;
+
+        if (written == 0u || written >= MAX_PATH || !ac_test_authenticode_key(path, key)) {
+            continue;
+        }
+        ac_authenticode_verify(path, key, result);
+        printf(
+            "%ls: state %d, source %d, status 0x%08lx\n",
+            path,
+            (int)result->state,
+            (int)result->source,
+            (unsigned long)result->status);
+        if (result->source == AC_AUTHENTICODE_SOURCE_CATALOG &&
+            result->state == AC_AUTHENTICODE_VERIFIED) {
+            *loaded = true;
+            return true;
+        }
+        if (result->source != AC_AUTHENTICODE_SOURCE_EMBEDDED) {
+            ++*unsigned_seen;
+        }
+    }
+
+    length = GetSystemDirectoryW(directory, MAX_PATH);
+    if (length == 0u || length >= MAX_PATH ||
+        swprintf(pattern, MAX_PATH, L"%ls\\*.dll", directory) < 0) {
+        return false;
+    }
+    search = FindFirstFileW(pattern, &found);
+    if (search == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    do {
+        if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u ||
+            swprintf(path, MAX_PATH, L"%ls\\%ls", directory, found.cFileName) < 0 ||
+            !ac_test_pe_without_certificates(path) ||
+            !ac_test_authenticode_key(path, key)) {
+            continue;
+        }
+        ac_authenticode_verify(path, key, result);
+        if (result->source == AC_AUTHENTICODE_SOURCE_CATALOG &&
+            result->state == AC_AUTHENTICODE_VERIFIED) {
+            FindClose(search);
+            *loaded = GetModuleHandleW(found.cFileName) != NULL;
+            return true;
+        }
+        ++*unsigned_seen;
+        printf(
+            "%ls: state %d, source %d, status 0x%08lx\n",
+            path,
+            (int)result->state,
+            (int)result->source,
+            (unsigned long)result->status);
+        if (++verified == 32u) {
+            /* Enough evidence that catalog verification does not work. */
+            break;
+        }
+    } while (FindNextFileW(search, &found));
+    FindClose(search);
+    return false;
+}
+
+/*
+ * Most Windows system files have no embedded signature: a catalog in the
+ * system catalog database signs them. The case finds such a DLL, checks it
+ * directly, then loads it (without running its code) if it is not yet a
+ * module of this process, so that two scans check it as well. It is
+ * skipped only when the host has no DLL without an embedded signature, and
+ * fails when it has some but none verifies through a catalog.
+ */
+static void test_authenticode_catalog_signed_module(void)
+{
+    AcIntegrityFixture fixture;
+    AcManifest manifest;
+    AcManifestEnvelopeEntry rule;
+    AcAuthenticodeResult result;
+    AcAuthenticodeResult cached;
+    AcAuthenticodeFileKey key;
+    const AcIntegrityBaseline *baseline;
+    wchar_t path[MAX_PATH];
+    char json[AC_MANIFEST_PUBLISHER_JSON_SIZE];
+    const wchar_t *name;
+    HMODULE module = NULL;
+    unsigned int unsigned_seen = 0;
+    bool loaded = false;
+
+    ac_authenticode_cache_reset();
+    memset(&result, 0, sizeof(result));
+    path[0] = L'\0';
+    if (!ac_test_find_catalog_signed_dll(path, &key, &result, &loaded, &unsigned_seen)) {
+        if (unsigned_seen == 0u) {
+            g_skip_reason = "no system DLL without an embedded signature was found";
+        } else {
+            fprintf(
+                stderr,
+                "%u system DLL(s) without an embedded signature, none catalog-signed\n",
+                unsigned_seen);
+            AC_CHECK(false);
+        }
+        return;
+    }
+    name = wcsrchr(path, L'\\');
+    name = name != NULL ? name + 1 : path;
+    printf(
+        "%ls: catalog signer \"%s\" (%s)\n",
+        path,
+        result.signer.subject,
+        loaded ? "already loaded" : "loaded for the scan");
+
+    /* No embedded signature, so a Microsoft catalog signs it. */
+    AC_CHECK(result.state == AC_AUTHENTICODE_VERIFIED);
+    AC_CHECK(result.source == AC_AUTHENTICODE_SOURCE_CATALOG);
+    AC_CHECK(result.status == 0u && !result.from_cache);
+    AC_CHECK(strncmp(result.signer.subject, "Microsoft ", 10u) == 0);
+    ac_authenticode_verify(path, &key, &cached);
+    AC_CHECK(cached.from_cache && cached.state == AC_AUTHENTICODE_VERIFIED);
+    AC_CHECK(cached.source == AC_AUTHENTICODE_SOURCE_CATALOG);
+    AC_CHECK(memcmp(&cached.signer, &result.signer, sizeof(cached.signer)) == 0);
+    ac_manifest_publisher_json(&result, json, sizeof(json));
+    AC_CHECK(strstr(
+        json,
+        "\"authenticode_status\":\"0x00000000\",\"signature_source\":\"catalog\",") != NULL);
+
+    /* The catalog signer is matched like an embedded one. */
+    memset(&rule, 0, sizeof(rule));
+    rule.kind = AC_MANIFEST_ENVELOPE_PUBLISHER;
+    rule.signer_kind = AC_MANIFEST_SIGNER_SUBJECT;
+    (void)snprintf(rule.subject, sizeof(rule.subject), "%s", result.signer.subject);
+    AC_CHECK(ac_wide_to_utf8(name, rule.file_name, sizeof(rule.file_name)));
+    ac_manifest_init(&manifest);
+    manifest.publishers = &rule;
+    manifest.publisher_count = 1u;
+    manifest.publisher_capacity = 1u;
+    manifest.trusted = true;
+    AC_CHECK(ac_manifest_match_publisher(&manifest, path, &result) == AC_MANIFEST_AUTHORIZED);
+    rule.signer_kind = AC_MANIFEST_SIGNER_SHA256;
+    memcpy(rule.sha256, result.signer.certificate_sha256, sizeof(rule.sha256));
+    AC_CHECK(ac_manifest_match_publisher(&manifest, path, &result) == AC_MANIFEST_AUTHORIZED);
+    rule.sha256[0] ^= 0xffu;
+    AC_CHECK(ac_manifest_match_publisher(&manifest, path, &result) ==
+             AC_MANIFEST_PUBLISHER_MISMATCH);
+    /* `manifest` borrows `rule` and owns nothing, so it is not freed. */
+
+    /* End to end, a scan authorizes the module through its catalog... */
+    if (!loaded) {
+        /* Mapped as an image and listed by the loader; no code runs. */
+        module = LoadLibraryExW(path, NULL, DONT_RESOLVE_DLL_REFERENCES);
+        AC_CHECK(module != NULL);
+    }
+    rule.signer_kind = AC_MANIFEST_SIGNER_SUBJECT;
+    AC_CHECK(ac_test_scan_with_publisher_rule(&fixture, L"ac-manifest-catalog", &rule));
+    if (fixture.context != NULL) {
+        baseline = ac_test_find_baseline_by_name(fixture.context, name);
+        AC_CHECK(baseline != NULL && baseline->manifest_reported);
+    }
+    AC_CHECK(!ac_test_log_contains(fixture.log_path, "\"reason\":\"manifest_publisher_"));
+    AC_CHECK(!ac_test_log_contains(fixture.log_path, "\"reason\":\"manifest_signature_"));
+    ac_test_integrity_teardown(&fixture);
+
+    /* ...and reports a catalog signer that no entry names. */
+    rule.signer_kind = AC_MANIFEST_SIGNER_SHA256;
+    AC_CHECK(ac_test_scan_with_publisher_rule(&fixture, L"ac-manifest-catalog-other", &rule));
+    AC_CHECK(ac_test_log_contains_both(
+        fixture.log_path,
+        "\"reason\":\"manifest_publisher_mismatch\"",
+        "\"authenticode_status\":\"0x00000000\",\"signature_source\":\"catalog\","));
+    ac_test_integrity_teardown(&fixture);
+    if (module != NULL) {
+        (void)FreeLibrary(module);
+    }
     ac_authenticode_cache_reset();
 }
 
@@ -3111,6 +3456,7 @@ static const AcCoreTestCase g_test_cases[] = {
     {"manifest_integrity_size_path", test_integrity_reports_manifest_size_and_path},
     {"manifest_publisher_entries", test_manifest_publisher_entries},
     {"manifest_publisher_unsigned", test_authenticode_unsigned_module},
+    {"manifest_publisher_catalog", test_authenticode_catalog_signed_module},
     {"threat_process_indicators", test_threat_process_indicators},
     {"threat_device_indicators", test_threat_device_indicators},
     {"threat_posture_classification", test_threat_posture_classification},
@@ -3137,6 +3483,7 @@ int main(int argc, char **argv)
         }
 
         g_failures = 0;
+        g_skip_reason = NULL;
         test_case->function();
 
         if (g_failures != 0) {
@@ -3146,6 +3493,10 @@ int main(int argc, char **argv)
                 g_failures,
                 test_case->name);
             return 1;
+        }
+        if (g_skip_reason != NULL) {
+            printf("core.%s skipped: %s\n", test_case->name, g_skip_reason);
+            return AC_TEST_SKIPPED;
         }
 
         printf("core.%s passed\n", test_case->name);

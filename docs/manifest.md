@@ -95,9 +95,9 @@ The events reported for violations are listed in the
 ## Publisher entries
 
 A `publisher` entry accepts any module whose file name matches a pattern
-and that carries a valid embedded Authenticode signature from a given
-signer, so a third-party module update that its vendor signs does not need
-a new manifest:
+and that carries a valid Authenticode signature from a given signer,
+embedded in the file or through a system catalog, so a third-party module
+update that its vendor signs does not need a new manifest:
 
 ```text
 publisher sha256:<64-hex-certificate-sha256> vendor_*.dll
@@ -141,16 +141,51 @@ the file's identity (volume, file index, size, write time) differs from the
 one it hashed. Results are cached by that identity, so a module is checked
 once per file version. A module decided by a publisher entry is reported as
 `manifest_publisher_mismatch`, `manifest_publisher_unsigned`,
-`manifest_signature_invalid`, or `manifest_signature_unverified` (see the
-[event schema](event-schema.md)).
+`manifest_signature_invalid`, or `manifest_signature_unverified`, with
+`signature_source` saying whether the signature was embedded or came from a
+catalog (see the [event schema](event-schema.md)).
 
-Limitations of this first version:
+Most Windows system files carry no embedded signature: a signed catalog
+lists their hashes instead. The collector checks the embedded signature
+first. If the file has none, it computes the file's SHA-256 Authenticode
+hash from the handle it already opened, looks the hash up in the system
+catalog database (`CryptCATAdminEnumCatalogFromHash`, in the database for
+operating system components and installed driver packages), and verifies
+the first catalog that lists it with `WinVerifyTrust`, under the same rules
+as an embedded signature. The catalog's signer is then matched against the
+publisher entries like an embedded signer:
 
-- Only embedded signatures are checked. A module signed through a catalog
-  (most Windows system files) has no embedded signature and is reported as
-  `manifest_publisher_unsigned`; list such modules with `module` entries.
+```text
+publisher subject:Microsoft%20Windows kernel32.dll
+```
+
+- For such a file, `Get-AuthenticodeSignature` reports `SignatureType`
+  `Catalog` and the catalog's signer certificate, so the PowerShell
+  commands above give the values for its entry.
+- A file that has an embedded signature is decided by it; catalogs are not
+  consulted, even when the embedded signature does not verify.
+- A file that no catalog lists stays `manifest_publisher_unsigned`. If the
+  lookup itself fails (the catalog database cannot be read, the hash cannot
+  be computed, or the system predates Windows 8 and lacks the SHA-256
+  lookup functions), the module is `manifest_signature_unverified` with the
+  failing step's error in `authenticode_status`; a failed lookup never
+  authorizes a module.
+- The certificate that signs Windows catalogs is renewed regularly, and
+  catalogs installed by different updates carry different certificates, so
+  a `sha256:` entry for system modules can stop matching after an update. A
+  `subject:` entry such as the one above is the practical choice for them,
+  with the issuer caveat given for `subject:` above.
+
+Limitations:
+
 - The signer is the leaf certificate of the primary signature. Nested
   signatures and the certificate's issuer are not used.
+- Catalogs are searched by SHA-256 only. A catalog that lists only SHA-1
+  hashes (some older driver packages) is not found, and its files are
+  reported as `manifest_publisher_unsigned`.
+- Only the first catalog that lists a file is verified. When several do and
+  that one fails or names another signer, the module is reported even if a
+  later catalog would have matched.
 - The macOS and Linux collectors do not load deployment manifests, so
   publisher entries have no effect there.
 
