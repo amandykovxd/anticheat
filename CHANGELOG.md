@@ -34,6 +34,9 @@ that made the change.
 
 ### Added
 
+- A post on six public CS2 cheats, what traces they leave and which
+  collector events cover them, on the project site
+  ([#100](https://github.com/amandykovxd/anticheat/pull/100)).
 - **Catalog-signed modules match publisher entries** (part of
   [#44](https://github.com/amandykovxd/anticheat/issues/44)). A module
   without an embedded Authenticode signature, as most Windows system DLLs
