@@ -49,7 +49,8 @@ that made the change.
   (`medium`) and never authorizes a module; catalogs that list only SHA-1
   hashes are not used. The new `core.manifest_publisher_catalog` test
   checks a catalog-signed system DLL on the Windows runners and is skipped
-  where there is none.
+  where there is none
+  ([#99](https://github.com/amandykovxd/anticheat/pull/99)).
 - **Publisher entries in `ac-manifest-v2`** (part of
   [#44](https://github.com/amandykovxd/anticheat/issues/44)). A
   `publisher sha256:<certificate-sha256> <pattern>` or
