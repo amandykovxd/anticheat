@@ -919,17 +919,23 @@ order; the first failed check is the `reason`:
 | `manifest_size_mismatch` | `high` | The entry has `size=` and the file size differs. Decided from file metadata before the file is read: `file_sha256` is `null` and the file is not hashed. Adds `expected_size`. |
 | `manifest_hash_mismatch` | `high` | The SHA-256 differs. |
 | `manifest_path_mismatch` | `medium` | The bytes match, but the entry has `path=` and the file was loaded from another location. Adds `expected_path` (the `path=` value, `/`-separated, relative to the application directory). |
-| `manifest_publisher_mismatch` | `high` | No module entry names the file, a `publisher` pattern matches it, and its embedded signature verifies, but no matching `publisher` entry names its signer. |
-| `manifest_publisher_unsigned` | `high` | As above, but the file has no embedded Authenticode signature (catalog signatures are not checked). |
+| `manifest_publisher_mismatch` | `high` | No module entry names the file, a `publisher` pattern matches it, and its signature (embedded, or from a catalog that lists the file) verifies, but no matching `publisher` entry names its signer. |
+| `manifest_publisher_unsigned` | `high` | As above, but the file has no embedded Authenticode signature and no system catalog lists it. |
 | `manifest_signature_invalid` | `high` | As above, but the signature does not verify or its chain is not trusted (for example a modified file, an untrusted root, or an explicitly distrusted certificate). |
-| `manifest_signature_unverified` | `medium` | As above, but the check could not complete, for example because the file could not be opened or changed after it was hashed. |
+| `manifest_signature_unverified` | `medium` | As above, but the check could not complete, for example because the file could not be opened, changed after it was hashed, or the catalog lookup failed. |
 | `driver_hash_unavailable` | `medium` | A driver that could not be hashed. |
 
 The four publisher reasons add `signer_sha256` (SHA-256 of the leaf
 signing certificate) and `signer_subject` (its simple display name), both
-`null` unless the signature verified, and `authenticode_status`, the
+`null` unless the signature verified; `authenticode_status`, the
 `WinVerifyTrust` result as `0x`-prefixed hex (`0x00000000` when it
-verified). See [Publisher entries](manifest.md#publisher-entries).
+verified), or the error of the step that stopped the check; and
+`signature_source`: `embedded` when the result is about the file's own
+signature, `catalog` when it is about the signature of a system catalog
+that lists the file's hash (the signer fields then describe the catalog's
+signer), or `null` when neither was found or the check stopped before
+either could be examined. See
+[Publisher entries](manifest.md#publisher-entries).
 
 `manifest_path_mismatch` is `medium` because the file is authentic; it
 signals a copy loaded from an unexpected directory, for example a planted
