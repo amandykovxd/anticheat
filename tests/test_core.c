@@ -2715,16 +2715,157 @@ static const AcIntegrityBaseline *ac_test_find_baseline_by_name(
 }
 
 /*
- * Most Windows system DLLs have no embedded signature: a catalog in the
- * system catalog database signs them. Every candidate is imported by this
- * executable, so it is also a loaded module that the scans below check. The
- * case is skipped when no candidate is loaded without an embedded signature.
+ * True when the PE image at `path` has no certificate table, so it carries
+ * no embedded signature. Reads only the headers.
+ */
+static bool ac_test_pe_without_certificates(const wchar_t *path)
+{
+    uint8_t headers[4096];
+    DWORD read = 0;
+    uint32_t nt;
+    uint32_t directories;
+    uint32_t count_offset;
+    uint32_t security_offset;
+    uint16_t magic;
+    uint32_t count;
+    uint32_t size;
+    HANDLE file;
+
+    file = CreateFileW(
+        path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    if (!ReadFile(file, headers, (DWORD)sizeof(headers), &read, NULL)) {
+        read = 0;
+    }
+    CloseHandle(file);
+    if (read < 0x40u || headers[0] != 'M' || headers[1] != 'Z') {
+        return false;
+    }
+    memcpy(&nt, headers + 0x3cu, sizeof(nt));
+    if (nt > read - 24u || memcmp(headers + nt, "PE\0\0", 4u) != 0) {
+        return false;
+    }
+    memcpy(&magic, headers + nt + 24u, sizeof(magic));
+    if (magic == 0x10bu) {
+        count_offset = nt + 24u + 92u;
+        directories = nt + 24u + 96u;
+    } else if (magic == 0x20bu) {
+        count_offset = nt + 24u + 108u;
+        directories = nt + 24u + 112u;
+    } else {
+        return false;
+    }
+    security_offset = directories + 4u * 8u;
+    if (security_offset + 8u > read) {
+        return false;
+    }
+    memcpy(&count, headers + count_offset, sizeof(count));
+    memcpy(&size, headers + security_offset + 4u, sizeof(size));
+    return count > 4u && size == 0u;
+}
+
+/*
+ * Looks for a catalog-signed DLL. First the system DLLs this executable
+ * imports, then every DLL in the system directory that has no certificate
+ * table. `*unsigned_seen` counts files without an embedded signature that did
+ * not verify through a catalog. On success `path` and `result` describe the
+ * file and `*loaded` tells whether it was already a module of this process.
+ */
+static bool ac_test_find_catalog_signed_dll(
+    wchar_t path[MAX_PATH],
+    AcAuthenticodeFileKey *key,
+    AcAuthenticodeResult *result,
+    bool *loaded,
+    unsigned int *unsigned_seen)
+{
+    static const wchar_t *const imported[] = {
+        L"kernel32.dll", L"advapi32.dll", L"user32.dll", L"crypt32.dll", L"wintrust.dll"
+    };
+    wchar_t directory[MAX_PATH];
+    wchar_t pattern[MAX_PATH];
+    WIN32_FIND_DATAW found;
+    HANDLE search;
+    unsigned int verified = 0;
+    size_t index;
+    UINT length;
+
+    *unsigned_seen = 0;
+    for (index = 0; index < sizeof(imported) / sizeof(imported[0]); ++index) {
+        const HMODULE module = GetModuleHandleW(imported[index]);
+        const DWORD written = module != NULL ? GetModuleFileNameW(module, path, MAX_PATH) : 0u;
+
+        if (written == 0u || written >= MAX_PATH || !ac_test_authenticode_key(path, key)) {
+            continue;
+        }
+        ac_authenticode_verify(path, key, result);
+        printf(
+            "%ls: state %d, source %d, status 0x%08lx\n",
+            path,
+            (int)result->state,
+            (int)result->source,
+            (unsigned long)result->status);
+        if (result->source == AC_AUTHENTICODE_SOURCE_CATALOG &&
+            result->state == AC_AUTHENTICODE_VERIFIED) {
+            *loaded = true;
+            return true;
+        }
+        if (result->source != AC_AUTHENTICODE_SOURCE_EMBEDDED) {
+            ++*unsigned_seen;
+        }
+    }
+
+    length = GetSystemDirectoryW(directory, MAX_PATH);
+    if (length == 0u || length >= MAX_PATH ||
+        swprintf(pattern, MAX_PATH, L"%ls\\*.dll", directory) < 0) {
+        return false;
+    }
+    search = FindFirstFileW(pattern, &found);
+    if (search == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    do {
+        if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u ||
+            swprintf(path, MAX_PATH, L"%ls\\%ls", directory, found.cFileName) < 0 ||
+            !ac_test_pe_without_certificates(path) ||
+            !ac_test_authenticode_key(path, key)) {
+            continue;
+        }
+        ac_authenticode_verify(path, key, result);
+        if (result->source == AC_AUTHENTICODE_SOURCE_CATALOG &&
+            result->state == AC_AUTHENTICODE_VERIFIED) {
+            FindClose(search);
+            *loaded = GetModuleHandleW(found.cFileName) != NULL;
+            return true;
+        }
+        ++*unsigned_seen;
+        printf(
+            "%ls: state %d, source %d, status 0x%08lx\n",
+            path,
+            (int)result->state,
+            (int)result->source,
+            (unsigned long)result->status);
+        if (++verified == 32u) {
+            /* Enough evidence that catalog verification does not work. */
+            break;
+        }
+    } while (FindNextFileW(search, &found));
+    FindClose(search);
+    return false;
+}
+
+/*
+ * Most Windows system files have no embedded signature: a catalog in the
+ * system catalog database signs them. The case finds such a DLL, checks it
+ * directly, then loads it (without running its code) if it is not yet a
+ * module of this process, so that two scans check it as well. It is
+ * skipped only when the host has no DLL without an embedded signature, and
+ * fails when it has some but none verifies through a catalog.
  */
 static void test_authenticode_catalog_signed_module(void)
 {
-    static const wchar_t *const candidates[] = {
-        L"kernel32.dll", L"advapi32.dll", L"user32.dll", L"crypt32.dll", L"wintrust.dll"
-    };
     AcIntegrityFixture fixture;
     AcManifest manifest;
     AcManifestEnvelopeEntry rule;
@@ -2734,36 +2875,33 @@ static void test_authenticode_catalog_signed_module(void)
     const AcIntegrityBaseline *baseline;
     wchar_t path[MAX_PATH];
     char json[AC_MANIFEST_PUBLISHER_JSON_SIZE];
-    const wchar_t *name = NULL;
-    size_t index;
+    const wchar_t *name;
+    HMODULE module = NULL;
+    unsigned int unsigned_seen = 0;
+    bool loaded = false;
 
     ac_authenticode_cache_reset();
     memset(&result, 0, sizeof(result));
     path[0] = L'\0';
-    for (index = 0; index < sizeof(candidates) / sizeof(candidates[0]); ++index) {
-        const HMODULE module = GetModuleHandleW(candidates[index]);
-        const DWORD length = module != NULL ? GetModuleFileNameW(module, path, MAX_PATH) : 0u;
-
-        if (length == 0u || length >= MAX_PATH || !ac_test_authenticode_key(path, &key)) {
-            continue;
+    if (!ac_test_find_catalog_signed_dll(path, &key, &result, &loaded, &unsigned_seen)) {
+        if (unsigned_seen == 0u) {
+            g_skip_reason = "no system DLL without an embedded signature was found";
+        } else {
+            fprintf(
+                stderr,
+                "%u system DLL(s) without an embedded signature, none catalog-signed\n",
+                unsigned_seen);
+            AC_CHECK(false);
         }
-        ac_authenticode_verify(path, &key, &result);
-        if (result.source != AC_AUTHENTICODE_SOURCE_EMBEDDED) {
-            name = candidates[index];
-            break;
-        }
-    }
-    if (name == NULL) {
-        g_skip_reason = "every candidate system DLL is missing or has an embedded signature";
         return;
     }
+    name = wcsrchr(path, L'\\');
+    name = name != NULL ? name + 1 : path;
     printf(
-        "%ls: state %d, source %d, status 0x%08lx, signer \"%s\"\n",
+        "%ls: catalog signer \"%s\" (%s)\n",
         path,
-        (int)result.state,
-        (int)result.source,
-        (unsigned long)result.status,
-        result.signer.subject);
+        result.signer.subject,
+        loaded ? "already loaded" : "loaded for the scan");
 
     /* No embedded signature, so a Microsoft catalog signs it. */
     AC_CHECK(result.state == AC_AUTHENTICODE_VERIFIED);
@@ -2800,6 +2938,11 @@ static void test_authenticode_catalog_signed_module(void)
     /* `manifest` borrows `rule` and owns nothing, so it is not freed. */
 
     /* End to end, a scan authorizes the module through its catalog... */
+    if (!loaded) {
+        /* Mapped as an image and listed by the loader; no code runs. */
+        module = LoadLibraryExW(path, NULL, DONT_RESOLVE_DLL_REFERENCES);
+        AC_CHECK(module != NULL);
+    }
     rule.signer_kind = AC_MANIFEST_SIGNER_SUBJECT;
     AC_CHECK(ac_test_scan_with_publisher_rule(&fixture, L"ac-manifest-catalog", &rule));
     if (fixture.context != NULL) {
@@ -2818,6 +2961,9 @@ static void test_authenticode_catalog_signed_module(void)
         "\"reason\":\"manifest_publisher_mismatch\"",
         "\"authenticode_status\":\"0x00000000\",\"signature_source\":\"catalog\","));
     ac_test_integrity_teardown(&fixture);
+    if (module != NULL) {
+        (void)FreeLibrary(module);
+    }
     ac_authenticode_cache_reset();
 }
 

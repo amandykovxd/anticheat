@@ -41,8 +41,9 @@ puts the collector where its engine code looks for it.
 The Windows CI matrix rejects a configuration that does not expose exactly 109
 independent CTest entries. A core case that needs something the host does not
 have exits with code 77 and CTest reports it as skipped rather than passed:
-`core.manifest_publisher_catalog` needs a loaded Windows system DLL without
-an embedded signature, which it checks as catalog-signed by Microsoft.
+`core.manifest_publisher_catalog` needs a Windows system DLL without an
+embedded signature, which it checks as catalog-signed by Microsoft; it fails
+if such DLLs exist but none verifies through a catalog.
 
 The PE compatibility fixtures (MSVC x64 and x86, MinGW-w64, and a hostile
 image) are not checked in. The build runs
