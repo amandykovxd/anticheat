@@ -23,7 +23,9 @@ driver and collector. For a first integration into a game, start with the
    `--attestation-nonce`, `--attestation-session`, and
    `--require-attestation`. The manifest is described in
    [Deployment manifest](manifest.md); every option in the
-   [CLI reference](cli.md).
+   [CLI reference](cli.md). Configure the receiver with the
+   [expected manifest](transport-integration.md#expected-manifest), so that a
+   collector started without it does not pass.
 5. Start `tools/telemetry_shipper.py` against the JSONL path and an
    authenticated HTTPS receiver.
 6. Confirm server session registration, batch acknowledgements, and heartbeat

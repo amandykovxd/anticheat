@@ -79,6 +79,12 @@ requests a new receiver challenge immediately before each collector launch and
 replaces each placeholder exactly once. A stale nonce is therefore not reused
 after a crash or service restart.
 
+If the receiver has an
+[expected manifest](transport-integration.md#expected-manifest) for this
+collector ID, add `--manifest`, `--manifest-public-key`, and
+`--manifest-min-sequence` to the collector's `argv`. Without them the receiver
+rejects each session with `collector_attestation_manifest_missing`.
+
 `identity_path` identifies the executable content being authorized. For a
 Python shipper it should identify the shipped script, while the Python runtime
 and imported tools must also be pinned and ACL-protected by the deployment
