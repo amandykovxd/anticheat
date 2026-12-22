@@ -2,6 +2,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 
+#include "attestation_response.h"
 #include "dedup.h"
 #include "ed25519.h"
 #include "jsonl_log.h"
@@ -2932,6 +2933,103 @@ static void test_jsonl_log_rotation(void)
     ac_test_remove_generations(path, 64u);
 }
 
+static AcAttestedManifestFormat ac_test_manifest_format(const char *name)
+{
+    static const AcAttestedManifestFormat formats[] = {
+        AC_ATTESTED_MANIFEST_V1,
+        AC_ATTESTED_MANIFEST_V2
+    };
+    size_t index;
+
+    for (index = 0; index < sizeof(formats) / sizeof(formats[0]); ++index) {
+        if (strcmp(name, ac_attested_manifest_format_name(formats[index])) == 0) {
+            return formats[index];
+        }
+    }
+    AC_CHECK(strcmp(name, "none") == 0);
+    return AC_ATTESTED_MANIFEST_NONE;
+}
+
+/* Runs tests/fixtures/attestation_response_cases.txt, which
+   tests/test_transport.py runs through the receiver as well. */
+static void test_attestation_response_vectors(void)
+{
+    FILE *file = fopen(
+        AC_TEST_SOURCE_DIR "/tests/fixtures/attestation_response_cases.txt", "rb");
+    char line[1024];
+    char long_version[257];
+    uint8_t digest[AC_SHA256_DIGEST_SIZE];
+    AcAttestationResponseInput input;
+    size_t cases = 0;
+
+    AC_CHECK(file != NULL);
+    if (file == NULL) {
+        return;
+    }
+    while (fgets(line, (int)sizeof(line), file) != NULL) {
+        char *fields[12];
+        char *cursor = line;
+        size_t count = 0;
+        char hex[AC_SHA256_HEX_SIZE];
+
+        if (line[0] == '#') {
+            continue;
+        }
+        line[strcspn(line, "\r\n")] = '\0';
+        while (cursor != NULL && count < sizeof(fields) / sizeof(fields[0])) {
+            fields[count++] = cursor;
+            cursor = strchr(cursor, ' ');
+            if (cursor != NULL) {
+                *cursor++ = '\0';
+            }
+        }
+        AC_CHECK(cursor == NULL && count == sizeof(fields) / sizeof(fields[0]));
+        if (count != sizeof(fields) / sizeof(fields[0])) {
+            break;
+        }
+
+        memset(&input, 0, sizeof(input));
+        ac_test_hex(fields[0], input.challenge_id, sizeof(input.challenge_id));
+        ac_test_hex(fields[1], input.nonce, sizeof(input.nonce));
+        ac_test_hex(fields[2], input.session_id, sizeof(input.session_id));
+        input.collector_version = fields[3];
+        ac_test_hex(fields[4], input.collector_build_id, sizeof(input.collector_build_id));
+        ac_test_hex(fields[5], input.file_sha256, sizeof(input.file_sha256));
+        ac_test_hex(
+            fields[6],
+            input.observed_mapped_sha256,
+            sizeof(input.observed_mapped_sha256));
+        input.manifest_format = ac_test_manifest_format(fields[7]);
+        if (strcmp(fields[8], "-") != 0) {
+            input.manifest_sequence = strtoull(fields[8], NULL, 10);
+        }
+        if (strcmp(fields[9], "-") != 0) {
+            ac_test_hex(fields[9], input.manifest_build_id, sizeof(input.manifest_build_id));
+        }
+        if (strcmp(fields[10], "-") != 0) {
+            ac_test_hex(fields[10], input.manifest_sha256, sizeof(input.manifest_sha256));
+        }
+        AC_CHECK(ac_attestation_response(&input, digest));
+        ac_sha256_to_hex(digest, hex);
+        AC_CHECK(strcmp(hex, fields[11]) == 0);
+        ++cases;
+    }
+    AC_CHECK(fclose(file) == 0);
+    AC_CHECK(cases == 4u);
+
+    /* The version length is one byte. */
+    memset(&input, 0, sizeof(input));
+    memset(long_version, 'v', sizeof(long_version) - 1u);
+    long_version[sizeof(long_version) - 1u] = '\0';
+    AC_CHECK(!ac_attestation_response(&input, digest));
+    input.collector_version = "";
+    AC_CHECK(!ac_attestation_response(&input, digest));
+    input.collector_version = long_version;
+    AC_CHECK(!ac_attestation_response(&input, digest));
+    input.collector_version = long_version + 1;
+    AC_CHECK(ac_attestation_response(&input, digest));
+}
+
 typedef void (*AcPortableTestFunction)(void);
 
 typedef struct AcPortableTestCase {
@@ -2988,7 +3086,8 @@ static const AcPortableTestCase g_test_cases[] = {
     {"jsonl_log_chain", test_jsonl_log_chain},
     {"jsonl_log_placeholder", test_jsonl_log_placeholder},
     {"jsonl_log_write_failure", test_jsonl_log_write_failure},
-    {"jsonl_log_rotation", test_jsonl_log_rotation}
+    {"jsonl_log_rotation", test_jsonl_log_rotation},
+    {"attestation_response_vectors", test_attestation_response_vectors}
 };
 
 int main(int argc, char **argv)

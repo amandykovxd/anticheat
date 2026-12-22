@@ -41,6 +41,7 @@ endif()
 # The portable sources again, instrumented for fuzzing. ed25519_sign.c
 # includes src/ed25519.c, so that file is not listed separately.
 add_library(ac_fuzz_core STATIC
+    ../src/attestation_response.c
     ../src/dedup.c
     ../src/jsonl_log.c
     ../src/manifest_envelope.c

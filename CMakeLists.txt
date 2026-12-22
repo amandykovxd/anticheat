@@ -13,6 +13,7 @@ endfunction()
 # Portable core: hashing, escaping, range index and event de-duplication.
 # It has no Windows dependency so the logic can be built and tested anywhere.
 add_library(anticheat_portable STATIC
+    src/attestation_response.c
     src/dedup.c
     src/ed25519.c
     src/jsonl_log.c
@@ -128,6 +129,7 @@ if(BUILD_TESTING)
         jsonl_log_placeholder
         jsonl_log_write_failure
         jsonl_log_rotation
+        attestation_response_vectors
     )
     foreach(test_case IN LISTS AC_PORTABLE_TEST_CASES)
         add_test(
