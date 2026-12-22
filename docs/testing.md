@@ -32,7 +32,7 @@ log to the reference receiver, and checks the attested identity and the
 receiver's answer.
 
 The transport CTest entry contains
-99 protocol, attestation, manifest-ledger, correlation, persistence,
+100 protocol, attestation, manifest-ledger, correlation, persistence,
 file-identity, tamper, authentication, rotation, and backpressure
 tests. The watchdog entry contains 14 process identity, restart, terminal-state,
 and failure-recovery tests. The log-verifier entry contains 7 malformed-record

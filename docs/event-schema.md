@@ -180,7 +180,8 @@ decoded bytes. `manifest_format_u8` is `0` for `none`, `1` for
 `ac-manifest-v1`, and `2` for `ac-manifest-v2`. A field that is `null` in the
 event is hashed as zero bytes. The version 2 response has the domain
 `ac-collector-attestation-v2` and ends after `observed_mapped_sha256`, so it
-says nothing about the manifest.
+says nothing about the manifest. The receiver rejects one whose event has a
+`manifest_` field that is not `null`.
 
 The reference receiver compares the version, build, file, and normalized
 mapped digests to its configured signed-release identity, optionally compares

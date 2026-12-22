@@ -778,8 +778,28 @@ class AttestedManifestTests(unittest.TestCase):
         self.assert_rejected(
             "collector_attestation_invalid",
             manifest=self.CURRENT,
-            details_override={"response_version": 2},
+            details_override={"response_version": 2, **dict.fromkeys(self.CURRENT)},
         )
+
+    def test_v2_response_cannot_name_a_manifest(self) -> None:
+        # The digest is right, but a version 2 digest covers none of these.
+        self.store = self.open_store(None)
+        for field, value in (
+            *self.CURRENT.items(),
+            ("manifest_format", "none"),
+            ("manifest_key_id", "00" * 8),
+        ):
+            with self.subTest(field=field, value=value):
+                self.assert_rejected(
+                    "collector_attestation_invalid",
+                    response_version=2,
+                    details_override={field: value},
+                )
+        state = self.attest(
+            response_version=2, details_override=dict.fromkeys(self.CURRENT)
+        )
+        self.assertTrue(state["attestation_verified"])
+        self.assertIsNone(state["attested_manifest"])
 
     def test_exact_manifest_file_can_be_pinned(self) -> None:
         self.store = self.open_store(

@@ -179,13 +179,19 @@ def _attested_manifest(details: dict[str, Any]) -> AttestedManifest | None:
     """Read the manifest identity of an attestation event.
 
     None is a version 2 response, which collectors up to 0.6.0 send without a
-    response_version. A field the format does not have must be null: the
-    response hashes it as zeros, so it would not cover any other value.
+    response_version. A field the response does not cover must be null. That is
+    every manifest field in version 2; version 3 hashes a field that the format
+    does not have as zeros.
     """
     version = require_integer(
         details.get("response_version", 2), "details.response_version", 2, 3
     )
     if version == 2:
+        if any(
+            name.startswith("manifest_") and value is not None
+            for name, value in details.items()
+        ):
+            raise ProtocolError("a version 2 response does not cover a manifest")
         return None
     manifest_format = require_string(
         details.get("manifest_format"), "details.manifest_format", 32
