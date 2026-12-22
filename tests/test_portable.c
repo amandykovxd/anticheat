@@ -2956,7 +2956,7 @@ static void test_attestation_response_vectors(void)
 {
     FILE *file = fopen(
         AC_TEST_SOURCE_DIR "/tests/fixtures/attestation_response_cases.txt", "rb");
-    char line[1024];
+    char line[1024] = "";
     char long_version[257];
     uint8_t digest[AC_SHA256_DIGEST_SIZE];
     AcAttestationResponseInput input;
