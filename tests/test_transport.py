@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
 import io
 import json
 import os
+import re
 import select
 import shutil
 import socket
@@ -40,6 +42,7 @@ from reference_receiver import (  # noqa: E402
     attestation_response,
 )
 from correlation_rules import CorrelationError  # noqa: E402
+import telemetry_shipper  # noqa: E402
 from telemetry_shipper import (  # noqa: E402
     ReceiverClient,
     RemoteRejectedError,
@@ -54,6 +57,25 @@ from transport_common import (  # noqa: E402
     chain_seed_from_open_record,
     verify_record,
 )
+
+
+def setUpModule() -> None:
+    """Keep the test databases from waiting for the disk.
+
+    Every store and spool call opens its own connection, so each write waits
+    for several disk flushes. No test here depends on surviving a power loss.
+    The receiver and the shipper themselves keep SQLite's default.
+    """
+    for owner in (ReceiverStore, TransportSpool):
+
+        def connect(self: Any, original: Any = owner._connect) -> sqlite3.Connection:
+            connection = original(self)
+            connection.execute("PRAGMA synchronous = OFF")
+            return connection
+
+        patcher = mock.patch.object(owner, "_connect", connect)
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)
 
 
 def make_record(
@@ -153,7 +175,7 @@ def make_attestation_records(
     first, chain = make_record(
         1,
         "log_segment_opened",
-        {"schema": 5, "chain_seed": seed},
+        {"agent": "anticheat-collector", "schema": 5, "chain_seed": seed},
         seed,
     )
     nonce_digest = hashlib.sha256(bytes.fromhex(challenge["nonce"])).hexdigest()
@@ -2302,6 +2324,343 @@ class ReceiverFailureResponseTests(_ReceiverServerFixture):
         status, value = self.request("GET", "/healthz", None)
         self.assertEqual(status, HTTPStatus.OK)
         self.assertEqual(value["status"], "ok")
+
+
+class FirstAnswerTests(unittest.TestCase):
+    """The shipper can read a new session before the collector's first answer.
+
+    The shipper's main() runs here with a clock that only its own sleeps move.
+    """
+
+    FILE_DIGEST = "1" * 64
+    MAPPED_DIGEST = "2" * 64
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.log = Path(temporary.name) / "events.jsonl"
+        self.spool = Path(temporary.name) / "spool.sqlite3"
+        self.store = ReceiverStore(
+            Path(temporary.name) / "receiver.sqlite3",
+            trusted_collectors={
+                "test-endpoint": (self.FILE_DIGEST, self.MAPPED_DIGEST)
+            },
+        )
+        self.now = 0.0
+        self.clock_reads = 0
+        clock = SimpleNamespace(
+            monotonic=self._monotonic, sleep=self._sleep, time_ns=time.time_ns
+        )
+        receiver = SimpleNamespace(request=self._request)
+        for patcher in (
+            mock.patch.object(telemetry_shipper, "time", clock),
+            mock.patch.object(
+                telemetry_shipper, "ReceiverClient", return_value=receiver
+            ),
+            mock.patch.object(telemetry_shipper.signal, "signal"),
+            mock.patch.dict(os.environ, {"AC_RECEIVER_TOKEN": "t" * 32}),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _request(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Answer like ReceiverClient, but without a network."""
+        try:
+            return DirectStoreClient(self.store).request(path, payload)
+        except ReceiverError as error:
+            response = {"error": {"code": error.code}}
+            raise RemoteRejectedError(error.status, response) from error
+
+    def _monotonic(self) -> float:
+        self.clock_reads += 1
+        self.assertLess(self.clock_reads, 1000, "the shipper does not stop")
+        return self.now
+
+    def _sleep(self, seconds: float) -> None:
+        self.now += seconds
+        self.slept.append(seconds)
+        self._append(self.later.pop(len(self.slept), []))
+
+    def _append(self, records: list[bytes]) -> None:
+        with self.log.open("ab") as log:
+            log.write(b"".join(record + b"\n" for record in records))
+
+    def _startup_records(self) -> list[bytes]:
+        """Reserve a server session; return what its collector logs first."""
+        _, challenge = self.store.create_attestation_challenge(
+            {"collector_id": "test-endpoint"}
+        )
+        self.session_id = challenge["session_id"]
+        return make_attestation_records(
+            os.urandom(32).hex(), challenge, self.FILE_DIGEST, self.MAPPED_DIGEST
+        )
+
+    def _ship(
+        self,
+        *options: str,
+        collector_id: str = "test-endpoint",
+        later: dict[int, list[bytes]] | None = None,
+    ) -> tuple[int, dict[str, Any], str]:
+        """Return the exit code, the last cycle and the error output.
+
+        ``later`` holds the records that the collector writes during the
+        shipper's first, second, ... sleep.
+        """
+        self.slept: list[float] = []
+        self.later = later or {}
+        arguments = [
+            "telemetry_shipper.py",
+            "--log",
+            str(self.log),
+            "--spool",
+            str(self.spool),
+            "--endpoint",
+            "https://receiver.invalid",
+            "--collector-id",
+            collector_id,
+            *options,
+        ]
+        output, errors = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "argv", arguments), contextlib.redirect_stdout(
+            output
+        ), contextlib.redirect_stderr(errors):
+            code = telemetry_shipper.main()
+        cycles = output.getvalue().splitlines() or ["{}"]
+        return code, json.loads(cycles[-1]), errors.getvalue()
+
+    def _assert_attested(self, last_event_seq: int) -> None:
+        state = self.store.session_status(self.session_id)
+        self.assertTrue(state["attestation_verified"])
+        self.assertEqual(state["last_event_seq"], last_event_seq)
+
+    def test_once_waits_for_the_first_answer(self) -> None:
+        for session in ("first", "later"):
+            with self.subTest(session=session):
+                records = self._startup_records()
+                self._append(records[:1])
+                code, _, errors = self._ship("--once", later={3: records[1:]})
+                self.assertEqual((code, self.slept), (0, [1.0] * 3), errors)
+                self._assert_attested(2)
+
+    def test_poll_interval_is_shorter_only_during_the_wait(self) -> None:
+        opened, answer = self._startup_records()
+        self._append([opened])
+        # A blank line is not a record. It ends the run here.
+        code, _, errors = self._ship(
+            "--poll-ms", "5000", later={2: [answer], 4: [b""]}
+        )
+        self.assertEqual((code, self.slept), (5, [1.0, 1.0, 5.0, 5.0]), errors)
+        self._assert_attested(2)
+
+    def test_wait_ends_with_the_rejection_if_no_answer_follows(self) -> None:
+        for options in ((), ("--once",), ("--once", "--poll-ms", "60000")):
+            with self.subTest(options=options):
+                self.spool.unlink(missing_ok=True)
+                self.log.write_bytes(self._startup_records()[0] + b"\n")
+                code, _, errors = self._ship(*options)
+                self.assertEqual((code, self.slept), (4, [1.0] * 10), errors)
+                self.assertIn("attestation_session_required", errors)
+
+    def test_wait_ends_with_the_delivery_for_an_untrusted_collector(self) -> None:
+        self._append(self._startup_records()[:1])
+        code, cycle, errors = self._ship("--once", collector_id="untrusted")
+        self.assertEqual((code, self.slept), (0, [1.0] * 10), errors)
+        self.assertEqual(cycle["pending_batches"], 0)
+
+    def test_answer_is_read_before_the_wait_ends(self) -> None:
+        # For example because the computer was asleep.
+        records = self._startup_records()
+        self._append(records[:1])
+        spool = TransportSpool(self.spool, self.log, "test-endpoint")
+        shipper = TelemetryShipper(spool, DirectStoreClient(self.store))
+        spool.ingest_available()
+        self.assertEqual(shipper.register_sessions(), 0)
+        self.now += 3600
+        self._append(records[1:])
+        self.assertEqual(shipper.register_sessions(), 0)
+        spool.ingest_available()
+        self.assertEqual(shipper.flush(heartbeat=True), (1, 2, True))
+        self._assert_attested(2)
+
+    def test_spool_blocked_by_an_earlier_version_recovers(self) -> None:
+        # Those tried to register the session at once and left it pending.
+        records = self._startup_records()
+        self._append(records[:1])
+        TransportSpool(self.spool, self.log, "test-endpoint").ingest_available()
+        self._append(records[1:])
+        code, _, errors = self._ship("--once")
+        self.assertEqual((code, self.slept), (0, []), errors)
+        self._assert_attested(2)
+
+    def test_answer_after_a_failed_one_is_waited_for(self) -> None:
+        opened, answer = self._startup_records()
+        failed, chain = make_record(
+            2, "collector_attestation_failed", {}, json.loads(opened)["chain"]
+        )
+        scan, chain = make_record(3, "scan_completed", {"scan_id": 1}, chain)
+        answer, _ = make_record(
+            4,
+            "collector_attestation_observed",
+            json.loads(answer)["details"] | {"scan_id": 1},
+            chain,
+        )
+        self._append([opened, failed])
+        code, _, errors = self._ship("--once", later={2: [scan, answer]})
+        self.assertEqual((code, self.slept), (0, [1.0] * 2), errors)
+        self._assert_attested(4)
+
+    def test_session_that_never_answers_is_registered_at_once(self) -> None:
+        agent = {"agent": "anticheat-collector"}
+        for name, header, following in (
+            ("no challenge", agent, ["collector_attestation_unavailable"]),
+            ("linux", agent | {"platform": "linux"}, []),
+            ("macos", {"platform": "macos"}, []),
+        ):
+            with self.subTest(name):
+                seed = os.urandom(32).hex()
+                opened, chain = make_record(
+                    1,
+                    "log_segment_opened",
+                    {**header, "schema": 5, "chain_seed": seed},
+                    seed,
+                )
+                records = [opened]
+                for sequence, event in enumerate(following, 2):
+                    record, chain = make_record(sequence, event, {}, chain)
+                    records.append(record)
+                self._append(records)
+                code, cycle, errors = self._ship("--once", collector_id="untrusted")
+                self.assertEqual((code, self.slept), (0, []), errors)
+                self.assertEqual(cycle["pending_batches"], 0)
+
+    def test_other_rejections_are_not_retried(self) -> None:
+        self._append(self._startup_records())
+        expired = int(time.time() * 1000) + 3_600_000
+        with mock.patch("reference_receiver._now_ms", return_value=expired):
+            code, _, errors = self._ship()
+        self.assertEqual((code, self.slept), (4, []))
+        self.assertIn("session_reservation_invalid", errors)
+
+    def test_once_waits_for_one_session_only(self) -> None:
+        sessions = [self._startup_records()[:1] for _ in range(4)]
+        self._append(sessions[0])
+        code, cycle, errors = self._ship(
+            "--once",
+            collector_id="untrusted",
+            later=dict(enumerate(sessions[1:], 1)),
+        )
+        self.assertEqual((code, self.slept), (0, [1.0]), errors)
+        self.assertEqual(cycle["pending_batches"], 1)
+
+    def test_wait_is_bounded_while_the_spool_is_too_old_to_grow(self) -> None:
+        self._append(self._startup_records()[:1])
+        spool = TransportSpool(self.spool, self.log, "test-endpoint")
+        spool.ingest_available()
+        with closing(sqlite3.connect(self.spool)) as connection:
+            connection.execute("UPDATE pending_batches SET created_at_ms = 0")
+            connection.commit()
+        code, _, errors = self._ship("--once")
+        self.assertEqual((code, self.slept), (4, [1.0] * 10))
+        self.assertIn("transport backpressure", errors)
+        self.assertIn("attestation_session_required", errors)
+
+
+class ShipperProcessTests(_ReceiverServerFixture):
+    """Runs the receiver and the shipper as separate processes."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+
+    def _start(self, tool: str, *options: str) -> subprocess.Popen[str]:
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                str(ROOT / "tools" / tool),
+                "--allow-insecure-http",
+                *options,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env={**os.environ, "AC_RECEIVER_TOKEN": ENDPOINT_TOKEN},
+        )
+
+        def stop() -> None:
+            process.kill()
+            process.communicate()
+
+        self.addCleanup(stop)
+        return process
+
+    def _read_until(self, shipper: subprocess.Popen[str], **expected: int) -> None:
+        """Read the shipper's output up to a cycle that reports these numbers."""
+        assert shipper.stdout is not None
+        output = ""
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            line = shipper.stdout.readline()
+            output += line
+            if not line.startswith("{"):
+                break  # An error message, or the end of the process.
+            if expected.items() <= json.loads(line).items():
+                return
+        self.fail(f"no cycle with {expected} in the output:\n{output}")
+
+    def test_log_read_before_the_first_answer(self) -> None:
+        receiver = self._start(
+            "reference_receiver.py",
+            "--database",
+            str(self.directory / "receiver.sqlite3"),
+            "--port",
+            "0",
+            "--trusted-collector",
+            f"test-endpoint:{'1' * 64}:{'2' * 64}",
+        )
+        assert receiver.stdout is not None
+        listening = re.search(r"http://127\.0\.0\.1:(\d+)", receiver.stdout.readline())
+        assert listening is not None
+        self.port = int(listening.group(1))
+        log = self.directory / "events.jsonl"
+        log.touch()
+        shipper = self._start(
+            "telemetry_shipper.py",
+            "--log",
+            str(log),
+            "--spool",
+            str(self.directory / "spool.sqlite3"),
+            "--endpoint",
+            listening.group(0),
+            "--collector-id",
+            "test-endpoint",
+            "--poll-ms",
+            "100",
+        )
+
+        # The collector is started twice and appends to the same log.
+        for seed in ("3" * 64, "4" * 64):
+            _, challenge = self.request(
+                "POST",
+                "/v1/attestations/challenges",
+                ENDPOINT_TOKEN,
+                b'{"collector_id":"test-endpoint"}',
+            )
+            opened, answer = make_attestation_records(
+                seed, challenge, "1" * 64, "2" * 64
+            )
+            with log.open("ab") as file:
+                file.write(opened + b"\n")
+            self._read_until(shipper, records_spooled=1, pending_batches=1)
+            with log.open("ab") as file:
+                file.write(answer + b"\n")
+            self._read_until(shipper, sessions_registered=1, pending_batches=0)
+            _, state = self.request(
+                "GET", f"/v1/sessions/{challenge['session_id']}", ENDPOINT_TOKEN
+            )
+            self.assertTrue(state["attestation_verified"])
+            self.assertEqual(state["last_event_seq"], 2)
 
 
 if __name__ == "__main__":
