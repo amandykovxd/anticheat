@@ -40,6 +40,9 @@ DEFAULT_BATCH_RECORDS = 128
 DEFAULT_BATCH_BYTES = 1024 * 1024
 MAX_ROTATION_GENERATIONS = 64
 ROTATION_RETRY_DELAY_SECONDS = 0.05
+# Ample for a collector to start, yet short enough that one that never answers
+# still uses up the watchdog's default budget of 3 restarts in 60 seconds.
+ATTESTATION_WAIT_SECONDS = 10.0
 
 
 class ShipperError(RuntimeError):
@@ -73,6 +76,18 @@ class _ClosingConnection(sqlite3.Connection):
 
 def _now_ms() -> int:
     return time.time_ns() // 1_000_000
+
+
+def _rules_out_attestation(record: dict[str, Any]) -> bool:
+    """Return whether a session with this record never answers a challenge.
+
+    Only the Windows collector answers one. The others name their platform in
+    the record that opens the session.
+    """
+    if record["seq"] == 1:
+        opened = record["details"]
+        return opened.get("agent") != "anticheat-collector" or "platform" in opened
+    return record["event"] == "collector_attestation_unavailable"
 
 
 @dataclass(frozen=True)
@@ -110,6 +125,9 @@ class TransportSpool:
         self.collector_id = collector_id
         self.max_bytes = max_bytes
         self.max_age_ms = max_age_seconds * 1000
+        # Monotonic times for session_awaiting_attestation().
+        self._log_read_at = float("-inf")
+        self._awaiting_since: dict[str, float] = {}
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
@@ -378,6 +396,7 @@ class TransportSpool:
         batch_records: int = DEFAULT_BATCH_RECORDS,
         batch_bytes: int = DEFAULT_BATCH_BYTES,
     ) -> IngestResult:
+        self._log_read_at = time.monotonic()
         total_records = 0
         total_batches = 0
         at_end = False
@@ -603,17 +622,60 @@ class TransportSpool:
             at_end,
         )
 
-    def unregistered_sessions(self) -> list[sqlite3.Row]:
+    def session_awaiting_attestation(self) -> str | None:
+        """Return the session that is not to be registered yet, if any.
+
+        A receiver accepts a trusted collector only under the server session
+        that it reserved with the challenge. The log names that session in the
+        collector's first answer, a moment after the record that opens the
+        session, and the shipper can read the log in between.
+
+        The wait is bounded, because the collector may never answer. It ends
+        only with a read of the log, so a late answer is still found first.
+        """
         with self._connect() as connection:
-            return list(
-                connection.execute(
-                    """
-                    SELECT * FROM local_sessions
-                     WHERE server_session_id IS NULL
-                     ORDER BY created_at_ms, local_session_id
-                    """
-                )
+            session = connection.execute(
+                """
+                SELECT s.local_session_id FROM local_sessions AS s
+                  JOIN source_cursor AS c
+                    ON c.active_local_session_id = s.local_session_id
+                 WHERE s.server_session_id IS NULL
+                   AND s.requested_server_session_id IS NULL
+                """
+            ).fetchone()
+            if session is None:
+                return None
+            session_id = str(session["local_session_id"])
+            since = self._awaiting_since.setdefault(session_id, time.monotonic())
+            if self._log_read_at - since >= ATTESTATION_WAIT_SECONDS:
+                return None
+            # Nothing of an unregistered session has been delivered, so the
+            # spool still holds all of its records.
+            for batch in connection.execute(
+                """
+                SELECT payload FROM pending_batches
+                 WHERE local_session_id = ? ORDER BY batch_seq
+                """,
+                (session_id,),
+            ):
+                payload = json.loads(bytes(batch["payload"]).decode("utf-8"))
+                for record in payload["records"]:
+                    if _rules_out_attestation(decode_record(record.encode("utf-8"))):
+                        return None
+            return session_id
+
+    def unregistered_sessions(self) -> list[sqlite3.Row]:
+        """Return the sessions to register now, oldest first."""
+        awaiting = self.session_awaiting_attestation()
+        with self._connect() as connection:
+            sessions = connection.execute(
+                """
+                SELECT * FROM local_sessions
+                 WHERE server_session_id IS NULL
+                 ORDER BY created_at_ms, local_session_id
+                """
             )
+            return [row for row in sessions if row["local_session_id"] != awaiting]
 
     def register_session(
         self,
@@ -1018,7 +1080,9 @@ def main() -> int:
     signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
 
+    poll_seconds = arguments.poll_ms / 1000.0
     backoff_seconds = 1.0
+    awaited: str | None = None  # The session that the last cycle waited for.
     while not stop:
         try:
             # Drain durable work before reading more input. Backpressure can
@@ -1034,8 +1098,8 @@ def main() -> int:
                 if spool.pending_count() == 0:
                     raise
                 print(f"transport backpressure: {error}", file=sys.stderr)
-                if not arguments.once:
-                    time.sleep(arguments.poll_ms / 1000.0)
+                if not arguments.once or spool.session_awaiting_attestation():
+                    time.sleep(poll_seconds)
                 continue
 
             post_registered, post_delivered, heartbeat = shipper.flush(
@@ -1060,9 +1124,14 @@ def main() -> int:
                 flush=True,
             )
             backoff_seconds = 1.0
-            if arguments.once:
+            awaiting = spool.session_awaiting_attestation()
+            # --once waits for one session, not for those that follow it.
+            if arguments.once and (
+                awaiting is None or awaited not in (None, awaiting)
+            ):
                 return 0
-            time.sleep(arguments.poll_ms / 1000.0)
+            awaited = awaiting
+            time.sleep(min(poll_seconds, 1.0) if awaiting else poll_seconds)
         except RemoteRejectedError as error:
             print(f"permanent receiver rejection: {error}", file=sys.stderr)
             return 4
