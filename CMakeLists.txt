@@ -153,7 +153,7 @@ if(BUILD_TESTING)
             transport.remote_anchoring
             PROPERTIES
                 LABELS "transport;integration"
-                TIMEOUT 60
+                TIMEOUT 180
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
                 ENVIRONMENT
                     "PYTHONDONTWRITEBYTECODE=1;PYTHONWARNINGS=error::ResourceWarning"

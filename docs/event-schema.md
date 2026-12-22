@@ -146,6 +146,9 @@ nonce remains necessary against collector-process compromise.
 
 Severity: `info` for a complete matching image, `high` for a mismatch.
 
+Written at startup and again after every scan, each time with a new
+measurement but for the same challenge.
+
 Fields:
 
 - `scan_id`;
@@ -187,8 +190,10 @@ The reference receiver compares the version, build, file, and normalized
 mapped digests to its configured signed-release identity, optionally compares
 the manifest with an expected one
 ([Transport integration](transport-integration.md#expected-manifest)), and
-consumes each challenge for one session. This remains software attestation
-and does not survive a fully hostile kernel.
+consumes each challenge for one session. It verifies the repeated answers of
+that session in the same way, but they prove nothing about freshness, because
+the nonce is the same. This remains software attestation and does not survive
+a fully hostile kernel.
 
 ### `waiting_for_process`
 

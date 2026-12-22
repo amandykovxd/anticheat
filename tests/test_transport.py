@@ -209,6 +209,23 @@ def make_attestation_records(
     return [first, attestation]
 
 
+def make_next_scan(
+    records: list[bytes], answer: dict[str, Any] | None = None
+) -> list[bytes]:
+    """What the collector logs next: a scan, and its answer once more."""
+    last = json.loads(records[-1])
+    scan, chain = make_record(
+        last["seq"] + 1, "scan_completed", {"scan_id": 1}, last["chain"]
+    )
+    repeated, _ = make_record(
+        last["seq"] + 2,
+        "collector_attestation_observed",
+        (answer or last["details"]) | {"scan_id": 1},
+        chain,
+    )
+    return [scan, repeated]
+
+
 class DirectStoreClient:
     def __init__(self, store: ReceiverStore):
         self.store = store
@@ -578,30 +595,123 @@ class CollectorAttestationTests(unittest.TestCase):
             captured.exception.code, "collector_attestation_wrong_session"
         )
 
-    def test_consumed_challenge_cannot_be_submitted_again(self) -> None:
+    def _attestation_state(self, session_id: str) -> dict[str, Any]:
+        with closing(sqlite3.connect(self.store.database)) as connection:
+            connection.row_factory = sqlite3.Row
+            return dict(
+                connection.execute(
+                    """
+                    SELECT consumed_session_id, validated_at_ms, state,
+                           attestation_verified, attestation_challenge_id,
+                           attested_manifest_json, heartbeat_deadline_ms
+                      FROM sessions
+                      JOIN attestation_challenges
+                        ON challenge_id = attestation_challenge_id
+                     WHERE session_id = ?
+                    """,
+                    (session_id,),
+                ).fetchone()
+            )
+
+    def test_repeated_answer_is_accepted_and_changes_nothing(self) -> None:
         challenge, session_id, seed = self._challenge_and_session()
         records = make_attestation_records(
             seed, challenge, self.file_digest, self.mapped_digest
         )
         self.store.append_batch(session_id, batch_request(seed, records))
-        previous_chain = json.loads(records[-1])["chain"]
-        repeated, repeated_chain = make_record(
-            3,
-            "collector_attestation_observed",
-            json.loads(records[-1])["details"],
-            previous_chain,
+        before = self._attestation_state(session_id)
+        self.assertEqual(before["consumed_session_id"], session_id)
+
+        # Scans go on long after the challenge has expired.
+        chain = json.loads(records[-1])["chain"]
+        with mock.patch(
+            "reference_receiver._now_ms",
+            return_value=int(challenge["expires_at_ms"]) + 1,
+        ):
+            status, response = self.store.append_batch(
+                session_id, batch_request(chain, make_next_scan(records), 2)
+            )
+        self.assertEqual(status, HTTPStatus.ACCEPTED)
+        self.assertEqual(response["next_event_seq"], 5)
+        self.assertEqual(self._attestation_state(session_id), before)
+
+    def test_repeated_answer_in_the_first_batch_is_accepted(self) -> None:
+        challenge, session_id, seed = self._challenge_and_session()
+        records = make_attestation_records(
+            seed, challenge, self.file_digest, self.mapped_digest
+        )
+        records += make_next_scan(records)
+        records += make_next_scan(records)
+        self.store.append_batch(session_id, batch_request(seed, records))
+        state = self.store.session_status(session_id)
+        self.assertTrue(state["attestation_verified"])
+        self.assertEqual(state["last_event_seq"], 6)
+
+    def test_repeated_answer_is_verified_in_full(self) -> None:
+        challenge, session_id, seed = self._challenge_and_session()
+        records = make_attestation_records(
+            seed, challenge, self.file_digest, self.mapped_digest
+        )
+        self.store.append_batch(session_id, batch_request(seed, records))
+        chain = json.loads(records[-1])["chain"]
+        answer = json.loads(records[-1])["details"]
+        # A correct response for an image that is not the registered one.
+        modified = json.loads(
+            make_attestation_records(
+                seed, challenge, self.file_digest, "9" + self.mapped_digest[1:]
+            )[-1]
+        )["details"]
+        invalid = "collector_attestation_invalid"
+        for name, code, later in (
+            ("digest does not match", invalid, answer | {"response_sha256": "f" * 64}),
+            ("nonce does not match", invalid, answer | {"nonce_sha256": "f" * 64}),
+            ("image was modified", invalid, answer | {"mapped_matches_disk": False}),
+            ("measurement incomplete", invalid, answer | {"complete": False}),
+            ("image is not the registered one", invalid, modified),
+            (
+                "names another session",
+                "collector_attestation_wrong_session",
+                answer | {"server_session_id": "0" * 32},
+            ),
+        ):
+            with self.subTest(name):
+                # A valid repeat earlier in the batch must not hide it.
+                scans = make_next_scan(records)
+                scans += make_next_scan(scans, later)
+                with self.assertRaises(ReceiverError) as captured:
+                    self.store.append_batch(
+                        session_id, batch_request(chain, scans, 2)
+                    )
+                self.assertEqual(captured.exception.code, code)
+                self.assertEqual(
+                    self.store.session_status(session_id)["last_event_seq"], 2
+                )
+
+    def test_consumed_challenge_cannot_be_used_by_another_collector(self) -> None:
+        identity = (self.file_digest, self.mapped_digest)
+        self.store = ReceiverStore(
+            self.store.database,
+            trusted_collectors={"test-endpoint": identity, "other": identity},
+        )
+        challenge, session_id, seed = self._challenge_and_session()
+        records = make_attestation_records(
+            seed, challenge, self.file_digest, self.mapped_digest
+        )
+        self.store.append_batch(session_id, batch_request(seed, records))
+
+        _, other = self.store.create_attestation_challenge({"collector_id": "other"})
+        self.store.create_session(
+            session_request(
+                seed,
+                client_session_id="b" * 32,
+                schema_version=5,
+                requested_session_id=other["session_id"],
+            )
+            | {"collector_id": "other"}
         )
         with self.assertRaises(ReceiverError) as captured:
-            self.store.append_batch(
-                session_id,
-                batch_request(
-                    previous_chain,
-                    [repeated],
-                    batch_sequence=2,
-                )
-                | {"chain_head": repeated_chain},
-            )
-        self.assertEqual(captured.exception.code, "collector_attestation_replayed")
+            self.store.append_batch(other["session_id"], batch_request(seed, records))
+        self.assertEqual(captured.exception.code, "collector_attestation_invalid")
 
     def test_expired_challenge_is_rejected(self) -> None:
         challenge, session_id, seed = self._challenge_and_session()
@@ -667,6 +777,18 @@ class CollectorAttestationTests(unittest.TestCase):
         self.assertEqual((registered, delivered, heartbeat), (1, 1, True))
         state = self.store.session_status(challenge["session_id"])
         self.assertTrue(state["attestation_verified"])
+
+        # The shipper goes on after the scans, which repeat the answer.
+        for _ in range(2):
+            scan = make_next_scan(records)
+            records += scan
+            with log.open("ab") as file:
+                file.write(b"\n".join(scan) + b"\n")
+            spool.ingest_available()
+            self.assertEqual(shipper.flush(heartbeat=True), (0, 1, True))
+        state = self.store.session_status(challenge["session_id"])
+        self.assertTrue(state["attestation_verified"])
+        self.assertEqual(state["last_event_seq"], 6)
 
 
 class AttestedManifestTests(unittest.TestCase):
@@ -885,6 +1007,74 @@ class AttestedManifestTests(unittest.TestCase):
                     manifest=manifest,
                     details_override=override,
                 )
+
+    def repeat_answer(
+        self, first: dict[str, Any], later: dict[str, Any], one_batch: bool
+    ) -> dict[str, Any]:
+        """Attest twice in one session and return its status."""
+        challenge, seed = self.open_session()
+        records, others = (
+            make_attestation_records(
+                seed, challenge, self.file_digest, self.mapped_digest, **arguments
+            )
+            for arguments in (first, later)
+        )
+        scan = make_next_scan(records, json.loads(others[-1])["details"])
+        session_id = challenge["session_id"]
+        if one_batch:
+            self.store.append_batch(session_id, batch_request(seed, records + scan))
+        else:
+            self.store.append_batch(session_id, batch_request(seed, records))
+            chain = json.loads(records[-1])["chain"]
+            self.store.append_batch(session_id, batch_request(chain, scan, 2))
+        return self.store.session_status(session_id)
+
+    def test_repeated_answer_must_name_the_same_manifest(self) -> None:
+        current = {"manifest": self.CURRENT}
+        newer = {"manifest": self.CURRENT | {"manifest_sequence": 8}}
+        version_2 = {"response_version": 2}
+        # Each of these answers is acceptable as the first one of a session.
+        for expected, first, later in (
+            (ExpectedManifest(7, self.BUILD_ID), current, newer),
+            (None, current, newer),
+            (None, current, {}),
+            (None, {}, current),
+            (None, current, version_2),
+            (None, version_2, current),
+        ):
+            self.store = self.open_store(expected)
+            for one_batch in (False, True):
+                with self.subTest(first=first, later=later, one_batch=one_batch):
+                    state = self.repeat_answer(first, first, one_batch)
+                    self.assertTrue(state["attestation_verified"])
+                    self.assertEqual(state["last_event_seq"], 4)
+                    with self.assertRaises(ReceiverError) as captured:
+                        self.repeat_answer(first, later, one_batch)
+                    self.assertEqual(
+                        captured.exception.code, "manifest_identity_conflict"
+                    )
+
+    def test_repeated_answer_is_checked_against_the_current_policy(self) -> None:
+        challenge, seed = self.open_session()
+        records = make_attestation_records(
+            seed,
+            challenge,
+            self.file_digest,
+            self.mapped_digest,
+            manifest=self.CURRENT,
+        )
+        session_id = challenge["session_id"]
+        self.store.append_batch(session_id, batch_request(seed, records))
+        # The receiver restarts and now expects a newer manifest.
+        self.store = self.open_store(ExpectedManifest(8, self.BUILD_ID))
+        chain = json.loads(records[-1])["chain"]
+        with self.assertRaises(ReceiverError) as captured:
+            self.store.append_batch(
+                session_id, batch_request(chain, make_next_scan(records), 2)
+            )
+        self.assertEqual(
+            captured.exception.code, "collector_attestation_manifest_rollback"
+        )
 
     def test_response_cannot_be_replayed_into_another_session(self) -> None:
         first, first_seed = self.open_session()

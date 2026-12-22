@@ -264,6 +264,13 @@ measurement in a clean surrogate process. The response also contains no
 secret. Code that controls the endpoint has the nonce and can compute a valid
 response, for any manifest, without loading it.
 
+Only the first answer of a session follows a new nonce. The collector measures
+itself again after every scan and answers with the same nonce. The receiver
+verifies these answers too, so it still rejects a later modification that the
+collector reports. They prove nothing about freshness: a saved or precomputed
+answer looks the same. Recurring challenges are not implemented yet
+([issue #21](https://github.com/amandykovxd/anticheat/issues/21)).
+
 ## Driver signing and deployment
 
 Development builds must be test-signed and loaded only on isolated test

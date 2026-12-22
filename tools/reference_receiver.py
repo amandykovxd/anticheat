@@ -574,12 +574,6 @@ class ReceiverStore:
                     "collector_attestation_expired",
                     "attestation challenge has expired",
                 )
-            if consumed is not None:
-                raise ReceiverError(
-                    HTTPStatus.CONFLICT,
-                    "collector_attestation_replayed",
-                    "attestation challenge was already consumed",
-                )
 
             trusted_file, trusted_mapped = trusted[:2]
             trusted_version = trusted[2] if len(trusted) >= 3 else "0.4.0"
@@ -614,6 +608,25 @@ class ReceiverStore:
                     "collector identity or nonce response is invalid",
                 )
             self._require_expected_manifest(session["collector_id"], manifest)
+            attested_manifest = (
+                None
+                if manifest is None
+                else canonical_json(manifest._asdict()).decode("utf-8")
+            )
+
+            if consumed is not None:
+                # The collector answers its challenge again after every scan.
+                # The nonce is the same, so this proves nothing new and changes
+                # nothing. The first answer may be in this batch: read what it
+                # stored, not the session as it was before the batch.
+                first = self._load_session(connection, session["session_id"])
+                if attested_manifest != first["attested_manifest_json"]:
+                    raise ReceiverError(
+                        HTTPStatus.CONFLICT,
+                        "manifest_identity_conflict",
+                        "the session attested a different manifest before",
+                    )
+                continue
 
             connection.execute(
                 """
@@ -633,9 +646,7 @@ class ReceiverStore:
                 """,
                 (
                     challenge_id,
-                    None
-                    if manifest is None
-                    else canonical_json(manifest._asdict()).decode("utf-8"),
+                    attested_manifest,
                     now + self.heartbeat_interval_ms * 2,
                     session["session_id"],
                 ),
