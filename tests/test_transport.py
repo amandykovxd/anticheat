@@ -56,6 +56,25 @@ from transport_common import (  # noqa: E402
 )
 
 
+def setUpModule() -> None:
+    """Keep the test databases from waiting for the disk.
+
+    Every store and spool call opens its own connection, so each write waits
+    for several disk flushes. No test here depends on surviving a power loss.
+    The receiver and the shipper themselves keep SQLite's default.
+    """
+    for owner in (ReceiverStore, TransportSpool):
+
+        def connect(self: Any, original: Any = owner._connect) -> sqlite3.Connection:
+            connection = original(self)
+            connection.execute("PRAGMA synchronous = OFF")
+            return connection
+
+        patcher = mock.patch.object(owner, "_connect", connect)
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)
+
+
 def make_record(
     sequence: int,
     event: str,
