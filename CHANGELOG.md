@@ -148,6 +148,16 @@ that made the change.
 
 ### Fixed
 
+- **An attested session no longer stops after its first scan.** The collector
+  answers its server challenge again after every scan. The reference receiver
+  rejected each later answer with 409 `collector_attestation_replayed`, and the
+  shipper then stopped with exit code 4. The receiver now verifies a repeated
+  answer in full and accepts it in the same session if it names the same
+  manifest as the first one. This affects 0.4.0 to 0.6.0: update the receiver;
+  collectors and shippers need no change. A repeated answer proves nothing
+  about freshness, because the nonce is the same
+  ([#104](https://github.com/amandykovxd/anticheat/pull/104)).
+
 - **A reused thread ID no longer produces a false
   `kernel_thread_start_unlinked`.** The collector resolves a thread's start
   address when it drains the driver queue, which can be a poll interval after
