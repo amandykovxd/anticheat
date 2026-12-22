@@ -2956,7 +2956,7 @@ static void test_attestation_response_vectors(void)
 {
     FILE *file = fopen(
         AC_TEST_SOURCE_DIR "/tests/fixtures/attestation_response_cases.txt", "rb");
-    char line[1024] = "";
+    char line[1024];
     char long_version[257];
     uint8_t digest[AC_SHA256_DIGEST_SIZE];
     AcAttestationResponseInput input;
@@ -2966,10 +2966,11 @@ static void test_attestation_response_vectors(void)
     if (file == NULL) {
         return;
     }
+    memset(line, 0, sizeof(line));
     while (fgets(line, (int)sizeof(line), file) != NULL) {
         size_t length = strlen(line);
         char *fields[12];
-        char *cursor = line;
+        char *cursor;
         size_t count = 0;
         char hex[AC_SHA256_HEX_SIZE];
 
@@ -2981,6 +2982,7 @@ static void test_attestation_response_vectors(void)
             break;
         }
         line[length - 1u] = '\0';
+        cursor = line;
         while (cursor != NULL && count < sizeof(fields) / sizeof(fields[0])) {
             fields[count++] = cursor;
             cursor = strchr(cursor, ' ');
