@@ -100,11 +100,16 @@ def write_manifest(path: Path, sequence: int) -> dict[str, Any]:
 def deliver(store: ReceiverStore, directory: Path, lines: list[bytes]) -> str | None:
     """Ship records to the receiver; returns its error code, if any."""
     log = directory / "shipped.jsonl"
-    log.write_bytes(b"".join(line + b"\n" for line in lines))
     spool = TransportSpool(directory / "spool.sqlite3", log, COLLECTOR_ID)
-    spool.ingest_available()
+    shipper = TelemetryShipper(spool, DirectStoreClient(store))
     try:
-        TelemetryShipper(spool, DirectStoreClient(store)).flush()
+        # The shipper can read the first record before the collector's first
+        # answer, and then has to wait for the answer before it registers.
+        for part in (lines[:1], lines[1:]):
+            with log.open("ab") as output:
+                output.write(b"".join(line + b"\n" for line in part))
+            spool.ingest_available()
+            shipper.flush()
     except ReceiverError as error:
         return error.code
     return None
@@ -225,7 +230,8 @@ def main() -> int:
                 if code != error_code:
                     raise RuntimeError(f"receiver answered {code}; {context}")
                 state = store.session_status(challenge["session_id"])
-                accepted = events[-1]["seq"] if error_code is None else 0
+                # deliver() sends the first record in a batch of its own.
+                accepted = events[-1]["seq"] if error_code is None else 1
                 if (
                     state["attestation_verified"] is not (error_code is None)
                     or state["last_event_seq"] != accepted
