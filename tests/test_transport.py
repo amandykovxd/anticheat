@@ -32,9 +32,12 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from reference_receiver import (  # noqa: E402
     MAX_REQUEST_BYTES,
+    AttestedManifest,
+    ExpectedManifest,
     ReceiverError,
     ReceiverHttpServer,
     ReceiverStore,
+    attestation_response,
 )
 from correlation_rules import CorrelationError  # noqa: E402
 from telemetry_shipper import (  # noqa: E402
@@ -122,6 +125,20 @@ def batch_request(
     }
 
 
+def attested_manifest(
+    manifest_format: str = "none",
+    sequence: int | None = None,
+    build_id: str | None = None,
+    sha256: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "manifest_format": manifest_format,
+        "manifest_sequence": sequence,
+        "manifest_build_id": build_id,
+        "manifest_sha256": sha256,
+    }
+
+
 def make_attestation_records(
     seed: str,
     challenge: dict[str, Any],
@@ -129,6 +146,9 @@ def make_attestation_records(
     mapped_digest: str,
     response_override: str | None = None,
     session_override: str | None = None,
+    manifest: dict[str, Any] | None = None,
+    response_version: int = 3,
+    details_override: dict[str, Any] | None = None,
 ) -> list[bytes]:
     first, chain = make_record(
         1,
@@ -140,8 +160,22 @@ def make_attestation_records(
     session_id = session_override or challenge["session_id"]
     collector_version = "0.4.0"
     collector_build_id = file_digest
+    # Written out here rather than imported, so that a mistake in the
+    # receiver's encoding cannot hide behind the same mistake in the tests.
+    manifest_fields: dict[str, Any] = {}
+    manifest_bytes = b""
+    if response_version == 3:
+        manifest = manifest or attested_manifest()
+        manifest_fields = {"response_version": 3, **manifest}
+        formats = ("none", "ac-manifest-v1", "ac-manifest-v2")
+        manifest_bytes = (
+            bytes([formats.index(manifest["manifest_format"])])
+            + (manifest["manifest_sequence"] or 0).to_bytes(8, "big")
+            + bytes.fromhex(manifest["manifest_build_id"] or "00" * 32)
+            + bytes.fromhex(manifest["manifest_sha256"] or "00" * 32)
+        )
     response = hashlib.sha256(
-        b"ac-collector-attestation-v2"
+        f"ac-collector-attestation-v{response_version}".encode("ascii")
         + bytes.fromhex(challenge["challenge_id"])
         + bytes.fromhex(challenge["nonce"])
         + bytes.fromhex(session_id)
@@ -150,6 +184,7 @@ def make_attestation_records(
         + bytes.fromhex(collector_build_id)
         + bytes.fromhex(file_digest)
         + bytes.fromhex(mapped_digest)
+        + manifest_bytes
     ).hexdigest()
     attestation, _ = make_record(
         2,
@@ -166,6 +201,8 @@ def make_attestation_records(
             "collector_build_id": collector_build_id,
             "mapped_matches_disk": True,
             "complete": True,
+            **manifest_fields,
+            **(details_override or {}),
         },
         chain,
     )
@@ -630,6 +667,367 @@ class CollectorAttestationTests(unittest.TestCase):
         self.assertEqual((registered, delivered, heartbeat), (1, 1, True))
         state = self.store.session_status(challenge["session_id"])
         self.assertTrue(state["attestation_verified"])
+
+
+class AttestedManifestTests(unittest.TestCase):
+    """The collector must attest signed manifest 7, or newer, for one build."""
+
+    BUILD_ID = "ab" * 32
+    MANIFEST_SHA256 = "11" * 32
+    CURRENT = attested_manifest("ac-manifest-v2", 7, BUILD_ID, MANIFEST_SHA256)
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.file_digest = "1" * 64
+        self.mapped_digest = "2" * 64
+        self.clients = 0
+        self.store = self.open_store(ExpectedManifest(7, self.BUILD_ID))
+
+    def open_store(self, expected: ExpectedManifest | None) -> ReceiverStore:
+        return ReceiverStore(
+            Path(self.temporary.name) / "receiver.sqlite3",
+            trusted_collectors={
+                "test-endpoint": (self.file_digest, self.mapped_digest)
+            },
+            expected_manifests=(
+                {} if expected is None else {"test-endpoint": expected}
+            ),
+        )
+
+    def open_session(self) -> tuple[dict[str, Any], str]:
+        """Reserve a session and register it; returns its challenge and seed."""
+        self.clients += 1
+        seed = f"{self.clients:02x}" * 32
+        _, challenge = self.store.create_attestation_challenge(
+            {"collector_id": "test-endpoint"}
+        )
+        self.store.create_session(
+            session_request(
+                seed,
+                client_session_id=f"{self.clients:032x}",
+                schema_version=5,
+                requested_session_id=challenge["session_id"],
+            )
+        )
+        return challenge, seed
+
+    def attest(self, **arguments: Any) -> dict[str, Any]:
+        """Deliver one attestation and return the session status."""
+        challenge, seed = self.open_session()
+        records = make_attestation_records(
+            seed, challenge, self.file_digest, self.mapped_digest, **arguments
+        )
+        self.store.append_batch(challenge["session_id"], batch_request(seed, records))
+        return self.store.session_status(challenge["session_id"])
+
+    def assert_rejected(self, code: str, **arguments: Any) -> None:
+        with self.assertRaises(ReceiverError) as captured:
+            self.attest(**arguments)
+        self.assertEqual(captured.exception.code, code)
+
+    def test_expected_manifest_is_verified_and_reported(self) -> None:
+        state = self.attest(manifest=self.CURRENT)
+        self.assertTrue(state["attestation_verified"])
+        self.assertEqual(
+            state["attested_manifest"],
+            {
+                "format": "ac-manifest-v2",
+                "sequence": 7,
+                "build_id": self.BUILD_ID,
+                "sha256": self.MANIFEST_SHA256,
+            },
+        )
+
+    def test_newer_sequence_of_the_expected_build_is_accepted(self) -> None:
+        state = self.attest(manifest=self.CURRENT | {"manifest_sequence": 8})
+        self.assertEqual(state["attested_manifest"]["sequence"], 8)
+
+    def test_wrong_build_id_is_rejected(self) -> None:
+        for sequence in (7, 8):
+            with self.subTest(sequence=sequence):
+                self.assert_rejected(
+                    "collector_attestation_manifest_mismatch",
+                    manifest=self.CURRENT
+                    | {"manifest_sequence": sequence, "manifest_build_id": "cd" * 32},
+                )
+
+    def test_older_sequence_is_rejected(self) -> None:
+        for build_id in (self.BUILD_ID, "cd" * 32):
+            with self.subTest(build_id=build_id):
+                self.assert_rejected(
+                    "collector_attestation_manifest_rollback",
+                    manifest=self.CURRENT
+                    | {"manifest_sequence": 6, "manifest_build_id": build_id},
+                )
+
+    def test_missing_manifest_is_rejected(self) -> None:
+        self.assert_rejected("collector_attestation_manifest_missing")
+
+    def test_unsigned_manifest_does_not_replace_the_signed_one(self) -> None:
+        self.assert_rejected(
+            "collector_attestation_manifest_missing",
+            manifest=attested_manifest("ac-manifest-v1", sha256=self.MANIFEST_SHA256),
+        )
+
+    def test_v2_response_is_rejected_as_a_downgrade(self) -> None:
+        self.assert_rejected("collector_attestation_downgraded", response_version=2)
+
+    def test_v3_response_cannot_be_relabelled_as_v2(self) -> None:
+        self.store = self.open_store(None)
+        self.assert_rejected(
+            "collector_attestation_invalid",
+            manifest=self.CURRENT,
+            details_override={"response_version": 2},
+        )
+
+    def test_exact_manifest_file_can_be_pinned(self) -> None:
+        self.store = self.open_store(
+            ExpectedManifest(7, self.BUILD_ID, self.MANIFEST_SHA256)
+        )
+        self.assertTrue(self.attest(manifest=self.CURRENT)["attestation_verified"])
+        self.assert_rejected(
+            "collector_attestation_manifest_mismatch",
+            manifest=self.CURRENT | {"manifest_sha256": "22" * 32},
+        )
+
+    def test_altered_response_digest_is_rejected(self) -> None:
+        self.assert_rejected(
+            "collector_attestation_invalid",
+            manifest=self.CURRENT,
+            response_override="f" * 64,
+        )
+
+    def test_every_manifest_field_is_covered_by_the_response(self) -> None:
+        # The collector answered for one manifest; the event names another.
+        self.store = self.open_store(None)
+        for field, value in (
+            ("manifest_sequence", 9),
+            ("manifest_build_id", "cd" * 32),
+            ("manifest_sha256", "22" * 32),
+        ):
+            with self.subTest(field=field):
+                self.assert_rejected(
+                    "collector_attestation_invalid",
+                    manifest=self.CURRENT,
+                    details_override={field: value},
+                )
+        self.assert_rejected(
+            "collector_attestation_invalid", details_override=self.CURRENT
+        )
+        self.assert_rejected(
+            "collector_attestation_invalid",
+            manifest=self.CURRENT,
+            details_override=attested_manifest(),
+        )
+
+    def test_malformed_manifest_identity_is_rejected(self) -> None:
+        self.store = self.open_store(None)
+        for override in (
+            {"response_version": 4},
+            {"response_version": 1},
+            {"response_version": None},
+            {"manifest_format": "ac-manifest-v3"},
+            {"manifest_format": None},
+            {"manifest_format": []},
+            {"manifest_sequence": 0},
+            {"manifest_sequence": True},
+            {"manifest_sequence": 1 << 64},
+            {"manifest_build_id": "AB" * 32},
+            {"manifest_sha256": None},
+        ):
+            with self.subTest(override=override):
+                self.assert_rejected(
+                    "collector_attestation_invalid",
+                    manifest=self.CURRENT,
+                    details_override=override,
+                )
+        # An unknown version is not a version 2 response, even with its digest.
+        for version in (1, 4):
+            with self.subTest(version=version):
+                self.assert_rejected(
+                    "collector_attestation_invalid",
+                    response_version=2,
+                    details_override={"response_version": version},
+                )
+        # A value the format does not define would not be covered by the digest.
+        for manifest, override in (
+            (attested_manifest(), {"manifest_sequence": 7}),
+            (attested_manifest(), {"manifest_sha256": "11" * 32}),
+            (
+                attested_manifest("ac-manifest-v1", sha256="11" * 32),
+                {"manifest_build_id": self.BUILD_ID},
+            ),
+        ):
+            with self.subTest(uncovered=override):
+                self.assert_rejected(
+                    "collector_attestation_invalid",
+                    manifest=manifest,
+                    details_override=override,
+                )
+
+    def test_response_cannot_be_replayed_into_another_session(self) -> None:
+        first, first_seed = self.open_session()
+        second, second_seed = self.open_session()
+        answer = json.loads(
+            make_attestation_records(
+                first_seed,
+                first,
+                self.file_digest,
+                self.mapped_digest,
+                manifest=self.CURRENT,
+            )[-1]
+        )["details"]
+        for code, override in (
+            ("collector_attestation_wrong_session", {}),
+            (
+                "collector_attestation_wrong_session",
+                {"server_session_id": second["session_id"]},
+            ),
+            (
+                "collector_attestation_invalid",
+                {
+                    "server_session_id": second["session_id"],
+                    "challenge_id": second["challenge_id"],
+                    "nonce_sha256": hashlib.sha256(
+                        bytes.fromhex(second["nonce"])
+                    ).hexdigest(),
+                },
+            ),
+        ):
+            with self.subTest(override=sorted(override)):
+                records = make_attestation_records(
+                    second_seed,
+                    second,
+                    self.file_digest,
+                    self.mapped_digest,
+                    details_override=answer | override,
+                )
+                with self.assertRaises(ReceiverError) as captured:
+                    self.store.append_batch(
+                        second["session_id"], batch_request(second_seed, records)
+                    )
+                self.assertEqual(captured.exception.code, code)
+
+    def test_without_an_expected_manifest_any_identity_is_accepted(self) -> None:
+        self.store = self.open_store(None)
+        for manifest in (
+            attested_manifest(),
+            attested_manifest("ac-manifest-v1", sha256="11" * 32),
+            self.CURRENT | {"manifest_sequence": 1},
+        ):
+            with self.subTest(manifest=manifest["manifest_format"]):
+                state = self.attest(manifest=manifest)
+                self.assertTrue(state["attestation_verified"])
+                self.assertEqual(
+                    state["attested_manifest"]["format"], manifest["manifest_format"]
+                )
+        # Released collectors up to 0.6.0 answer with version 2.
+        state = self.attest(response_version=2)
+        self.assertTrue(state["attestation_verified"])
+        self.assertIsNone(state["attested_manifest"])
+
+    def test_session_cannot_report_one_manifest_and_attest_another(self) -> None:
+        self.store = self.open_store(None)
+        for attested, accepted in (
+            (self.CURRENT, True),
+            (self.CURRENT | {"manifest_sequence": 8}, False),
+            (self.CURRENT | {"manifest_build_id": "cd" * 32}, False),
+            (attested_manifest(), False),
+        ):
+            for order in ("report first", "attestation first", "one batch"):
+                with self.subTest(attested=attested, order=order):
+                    challenge, seed = self.open_session()
+                    opened, answer = make_attestation_records(
+                        seed,
+                        challenge,
+                        self.file_digest,
+                        self.mapped_digest,
+                        manifest=attested,
+                    )
+                    events = [
+                        ("trusted_manifest_loaded", signed_manifest_details(7)),
+                        (
+                            "collector_attestation_observed",
+                            json.loads(answer)["details"],
+                        ),
+                    ]
+                    if order == "attestation first":
+                        events.reverse()
+                    chain = json.loads(opened)["chain"]
+                    records = [opened]
+                    for sequence, (event, details) in enumerate(events, start=2):
+                        record, chain = make_record(sequence, event, details, chain)
+                        records.append(record)
+                    split = 3 if order == "one batch" else 2
+                    batches = [part for part in (records[:split], records[split:]) if part]
+                    previous = seed
+                    code = None
+                    for number, batch in enumerate(batches, start=1):
+                        try:
+                            self.store.append_batch(
+                                challenge["session_id"],
+                                batch_request(previous, batch, number),
+                            )
+                        except ReceiverError as error:
+                            code = error.code
+                        previous = json.loads(batch[-1])["chain"]
+                    self.assertEqual(
+                        code, None if accepted else "manifest_identity_conflict"
+                    )
+
+    def test_responses_match_the_collector_vectors(self) -> None:
+        cases = [
+            line.split(" ")
+            for line in (ROOT / "tests/fixtures/attestation_response_cases.txt")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if not line.startswith("#")
+        ]
+        self.assertEqual(len(cases), 4)
+        for *collector, manifest_format, sequence, build_id, sha256, expected in cases:
+            manifest = AttestedManifest(
+                manifest_format,
+                None if sequence == "-" else int(sequence),
+                None if build_id == "-" else build_id,
+                None if sha256 == "-" else sha256,
+            )
+            with self.subTest(manifest=manifest):
+                self.assertEqual(attestation_response(*collector, manifest), expected)
+
+    def test_expected_manifest_option_is_validated(self) -> None:
+        pins = f"{self.file_digest}:{self.mapped_digest}"
+        valid = f"mygame:7:{self.BUILD_ID}"
+        for values, message in (
+            ([f"other:7:{self.BUILD_ID}"], "no --trusted-collector"),
+            ([valid, valid], "duplicated"),
+            ([f"mygame:0:{self.BUILD_ID}"], "sequence"),
+            ([f"mygame:-7:{self.BUILD_ID}"], "sequence"),
+            (["mygame:7:abcd"], "build ID"),
+            ([f"{valid}:abcd"], "manifest SHA-256"),
+            (["mygame:7"], "3 or 4"),
+        ):
+            with self.subTest(values=values):
+                command = [
+                    sys.executable,
+                    str(ROOT / "tools/reference_receiver.py"),
+                    "--allow-insecure-http",
+                    "--trusted-collector",
+                    f"mygame:{pins}",
+                ]
+                for value in values:
+                    command += ["--expected-manifest", value]
+                result = subprocess.run(
+                    command,
+                    env={**os.environ, "AC_RECEIVER_TOKEN": "t" * 40},
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("invalid --expected-manifest", result.stderr)
+                self.assertIn(message, result.stderr)
 
 
 class CorrelationRulesTests(unittest.TestCase):
