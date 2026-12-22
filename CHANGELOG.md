@@ -7,6 +7,8 @@ that made the change.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
 ### Changed
 
 - **No binary files in the repository.** The PE images the portable tests
@@ -171,7 +173,6 @@ that made the change.
   old spool. A repeated answer proves nothing about freshness, because the
   nonce is the same
   ([#104](https://github.com/amandykovxd/anticheat/pull/104)).
-
 - **A reused thread ID no longer produces a false
   `kernel_thread_start_unlinked`.** The collector resolves a thread's start
   address when it drains the driver queue, which can be a poll interval after
@@ -410,7 +411,8 @@ collectors for Windows, macOS and Linux, and the delivery, supervision and
 verification tooling around them. See the
 [release notes](https://github.com/amandykovxd/anticheat/releases/tag/v0.4.0).
 
-[Unreleased]: https://github.com/amandykovxd/anticheat/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/amandykovxd/anticheat/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/amandykovxd/anticheat/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/amandykovxd/anticheat/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/amandykovxd/anticheat/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/amandykovxd/anticheat/releases/tag/v0.4.0
