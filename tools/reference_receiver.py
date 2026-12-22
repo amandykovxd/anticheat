@@ -21,7 +21,7 @@ import traceback
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from transport_common import (
     CHAIN_ALGORITHM,
@@ -70,10 +70,15 @@ SESSION_TERMINAL_PATH = re.compile(
     r"^/v1/sessions/([0-9a-f]{32})/terminal$"
 )
 ATTESTATION_CHALLENGE_PATH = "/v1/attestations/challenges"
-ATTESTATION_DOMAIN = b"ac-collector-attestation-v2"
 ATTESTATION_CHALLENGE_BYTES = 16
 ATTESTATION_NONCE_BYTES = 32
 SIGNED_MANIFEST_FORMAT = "ac-manifest-v2"
+# manifest_format of an attestation event and its format byte in the response.
+ATTESTED_MANIFEST_FORMATS = {
+    "none": 0,
+    "ac-manifest-v1": 1,
+    SIGNED_MANIFEST_FORMAT: 2,
+}
 MANIFEST_APPLICATION_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 MANIFEST_KEY_ID_RE = re.compile(r"[0-9a-f]{16}")
 SESSION_TERMINAL_STATES = frozenset(
@@ -113,6 +118,110 @@ class ReceiverError(RuntimeError):
         self.details = details or {}
 
 
+class AttestedManifest(NamedTuple):
+    """The manifest a version 3 attestation response covers."""
+
+    format: str
+    sequence: int | None = None
+    build_id: str | None = None
+    sha256: str | None = None
+
+
+class ExpectedManifest(NamedTuple):
+    """The signed manifest a trusted collector must have loaded."""
+
+    minimum_sequence: int
+    build_id: str
+    sha256: str | None = None
+
+
+def attestation_response(
+    challenge_id: str,
+    nonce: str,
+    session_id: str,
+    collector_version: str,
+    collector_build_id: str,
+    file_sha256: str,
+    observed_mapped_sha256: str,
+    manifest: AttestedManifest | None,
+) -> str:
+    """Recompute a collector's response to a challenge.
+
+    Without a manifest this is the version 2 response, which does not cover
+    one; "no manifest loaded" is a version 3 response with the format "none".
+    src/attestation_response.h defines the version 3 layout.
+    """
+    version = collector_version.encode("utf-8")
+    fields = [
+        b"ac-collector-attestation-v2"
+        if manifest is None
+        else b"ac-collector-attestation-v3",
+        bytes.fromhex(challenge_id),
+        bytes.fromhex(nonce),
+        bytes.fromhex(session_id),
+        bytes([len(version)]),
+        version,
+        bytes.fromhex(collector_build_id),
+        bytes.fromhex(file_sha256),
+        bytes.fromhex(observed_mapped_sha256),
+    ]
+    if manifest is not None:
+        fields += [
+            bytes([ATTESTED_MANIFEST_FORMATS[manifest.format]]),
+            (manifest.sequence or 0).to_bytes(8, "big"),
+            bytes.fromhex(manifest.build_id or "00" * 32),
+            bytes.fromhex(manifest.sha256 or "00" * 32),
+        ]
+    return hashlib.sha256(b"".join(fields)).hexdigest()
+
+
+def _attested_manifest(details: dict[str, Any]) -> AttestedManifest | None:
+    """Read the manifest identity of an attestation event.
+
+    None is a version 2 response, which collectors up to 0.6.0 send without a
+    response_version. A field the response does not cover must be null. That is
+    every manifest field in version 2; version 3 hashes a field that the format
+    does not have as zeros.
+    """
+    version = require_integer(
+        details.get("response_version", 2), "details.response_version", 2, 3
+    )
+    if version == 2:
+        if any(
+            name.startswith("manifest_") and value is not None
+            for name, value in details.items()
+        ):
+            raise ProtocolError("a version 2 response does not cover a manifest")
+        return None
+    manifest_format = require_string(
+        details.get("manifest_format"), "details.manifest_format", 32
+    )
+    if manifest_format not in ATTESTED_MANIFEST_FORMATS:
+        raise ProtocolError("details.manifest_format is not supported")
+    manifest = AttestedManifest(manifest_format)
+    if manifest_format != "none":
+        manifest = manifest._replace(
+            sha256=require_sha256(
+                details.get("manifest_sha256"), "details.manifest_sha256"
+            )
+        )
+    if manifest_format == SIGNED_MANIFEST_FORMAT:
+        manifest = manifest._replace(
+            sequence=require_integer(
+                details.get("manifest_sequence"), "details.manifest_sequence", 1
+            ),
+            build_id=require_sha256(
+                details.get("manifest_build_id"), "details.manifest_build_id"
+            ),
+        )
+    for field in ("sequence", "build_id", "sha256"):
+        if details.get(f"manifest_{field}") != getattr(manifest, field):
+            raise ProtocolError(
+                f"details.manifest_{field} must be null for {manifest_format}"
+            )
+    return manifest
+
+
 def _reject_json_constant(name: str) -> Any:
     """Reject the non-standard NaN, Infinity and -Infinity JSON literals."""
     raise ValueError(f"JSON constant {name} is not allowed")
@@ -131,11 +240,13 @@ class ReceiverStore:
         heartbeat_interval_ms: int = 15_000,
         trusted_collectors: dict[str, tuple[str, ...]] | None = None,
         attestation_ttl_ms: int = 300_000,
+        expected_manifests: dict[str, ExpectedManifest] | None = None,
     ):
         self.database = str(database)
         self.heartbeat_interval_ms = heartbeat_interval_ms
         self.trusted_collectors = trusted_collectors or {}
         self.attestation_ttl_ms = attestation_ttl_ms
+        self.expected_manifests = expected_manifests or {}
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
@@ -229,6 +340,7 @@ class ReceiverStore:
                     "ALTER TABLE sessions ADD COLUMN attestation_challenge_id TEXT"
                 )
             session_migrations = {
+                "attested_manifest_json": "TEXT",
                 "manifest_application": "TEXT",
                 "manifest_sequence": "INTEGER",
                 "manifest_build_id": "TEXT",
@@ -422,6 +534,7 @@ class ReceiverStore:
                     details.get("collector_build_id"),
                     "details.collector_build_id",
                 )
+                manifest = _attested_manifest(details)
                 if details.get("mapped_matches_disk") is not True:
                     raise ProtocolError("mapped collector image does not match disk")
                 if details.get("complete") is not True:
@@ -474,17 +587,16 @@ class ReceiverStore:
             expected_nonce_digest = hashlib.sha256(
                 bytes.fromhex(challenge["nonce"])
             ).hexdigest()
-            expected_response = hashlib.sha256(
-                ATTESTATION_DOMAIN
-                + bytes.fromhex(challenge_id)
-                + bytes.fromhex(challenge["nonce"])
-                + bytes.fromhex(session["session_id"])
-                + bytes([len(collector_version.encode("utf-8"))])
-                + collector_version.encode("utf-8")
-                + bytes.fromhex(collector_build_id)
-                + bytes.fromhex(file_sha256)
-                + bytes.fromhex(observed_mapped)
-            ).hexdigest()
+            expected_response = attestation_response(
+                challenge_id,
+                challenge["nonce"],
+                session["session_id"],
+                collector_version,
+                collector_build_id,
+                file_sha256,
+                observed_mapped,
+                manifest,
+            )
             identity_matches = (
                 hmac.compare_digest(file_sha256, trusted_file)
                 and hmac.compare_digest(collector_version, trusted_version)
@@ -501,6 +613,7 @@ class ReceiverStore:
                     "collector_attestation_invalid",
                     "collector identity or nonce response is invalid",
                 )
+            self._require_expected_manifest(session["collector_id"], manifest)
 
             connection.execute(
                 """
@@ -514,14 +627,66 @@ class ReceiverStore:
                 """
                 UPDATE sessions
                    SET attestation_verified = 1, attestation_challenge_id = ?,
+                       attested_manifest_json = ?,
                        state = 'active', heartbeat_deadline_ms = ?
                  WHERE session_id = ?
                 """,
                 (
                     challenge_id,
+                    None
+                    if manifest is None
+                    else canonical_json(manifest._asdict()).decode("utf-8"),
                     now + self.heartbeat_interval_ms * 2,
                     session["session_id"],
                 ),
+            )
+
+    def _require_expected_manifest(
+        self, collector_id: str, manifest: AttestedManifest | None
+    ) -> None:
+        """Compare an authentic response with the manifest configured for it."""
+        expected = self.expected_manifests.get(collector_id)
+        if expected is None:
+            return
+        if manifest is None:
+            code = "collector_attestation_downgraded"
+            message = "a version 2 response does not say which manifest was loaded"
+        elif manifest.format != SIGNED_MANIFEST_FORMAT:
+            code = "collector_attestation_manifest_missing"
+            message = "the collector did not load a signed manifest"
+        elif manifest.sequence < expected.minimum_sequence:
+            code = "collector_attestation_manifest_rollback"
+            message = "the collector loaded a manifest older than the expected one"
+        elif manifest.build_id != expected.build_id or (
+            expected.sha256 is not None and manifest.sha256 != expected.sha256
+        ):
+            code = "collector_attestation_manifest_mismatch"
+            message = "the collector loaded a manifest for a different build"
+        else:
+            return
+        raise ReceiverError(HTTPStatus.UNPROCESSABLE_ENTITY, code, message)
+
+    @staticmethod
+    def _require_one_manifest(session: sqlite3.Row) -> None:
+        """Reject a session whose attested manifest is not the one it reported.
+
+        The ledger checks what trusted_manifest_loaded reports, so without
+        this it would not say anything about the manifest that was attested.
+        """
+        if (
+            session["attested_manifest_json"] is None
+            or session["manifest_application"] is None
+        ):
+            return
+        attested = json.loads(session["attested_manifest_json"])
+        if (
+            attested["sequence"] != session["manifest_sequence"]
+            or attested["build_id"] != session["manifest_build_id"]
+        ):
+            raise ReceiverError(
+                HTTPStatus.CONFLICT,
+                "manifest_identity_conflict",
+                "the attested manifest is not the signed manifest the session reported",
             )
 
     @staticmethod
@@ -935,6 +1100,7 @@ class ReceiverStore:
             session = self._load_session(connection, session_id)
             self._validate_manifests(connection, session, verified, now)
             session = self._load_session(connection, session_id)
+            self._require_one_manifest(session)
             CorrelationEngine.retain_and_correlate(
                 connection, session, verified, now
             )
@@ -1121,6 +1287,9 @@ class ReceiverStore:
                 "attestation_required": row["collector_id"] in self.trusted_collectors,
                 "attestation_verified": bool(row["attestation_verified"]),
                 "attestation_challenge_id": row["attestation_challenge_id"],
+                "attested_manifest": json.loads(
+                    row["attested_manifest_json"] or "null"
+                ),
                 "manifest_application": row["manifest_application"],
                 "manifest_sequence": row["manifest_sequence"],
                 "manifest_build_id": row["manifest_build_id"],
@@ -1890,6 +2059,17 @@ def _parse_arguments() -> argparse.Namespace:
         help="trusted collector identity and release version; may be repeated",
     )
     parser.add_argument(
+        "--expected-manifest",
+        action="append",
+        default=[],
+        metavar="ID:SEQUENCE:BUILD_ID[:MANIFEST_SHA256]",
+        help=(
+            "signed manifest that a trusted collector must attest: its lowest "
+            "accepted sequence, its build ID and optionally its exact SHA-256; "
+            "may be repeated"
+        ),
+    )
+    parser.add_argument(
         "--allow-insecure-http",
         action="store_true",
         help="development only: serve plaintext HTTP",
@@ -1973,11 +2153,38 @@ def main() -> int:
         print(f"invalid --trusted-collector: {error}", file=sys.stderr)
         return 2
 
+    expected_manifests: dict[str, ExpectedManifest] = {}
+    try:
+        for value in arguments.expected_manifest:
+            parts = value.split(":")
+            if len(parts) < 3 or len(parts) > 4:
+                raise ValueError("expected 3 or 4 colon-separated fields")
+            collector_id, sequence, build_id = parts[:3]
+            # Only trusted collectors attest: for any other ID the expectation
+            # would never be checked.
+            if collector_id not in trusted_collectors:
+                raise ValueError("collector ID has no --trusted-collector")
+            if collector_id in expected_manifests:
+                raise ValueError("collector ID is duplicated")
+            if not (sequence.isascii() and sequence.isdigit()):
+                raise ValueError("sequence must be a decimal number")
+            expected_manifests[collector_id] = ExpectedManifest(
+                require_integer(int(sequence), "sequence", 1),
+                require_sha256(build_id, "build ID"),
+                require_sha256(parts[3], "manifest SHA-256")
+                if len(parts) == 4
+                else None,
+            )
+    except (ValueError, ProtocolError) as error:
+        print(f"invalid --expected-manifest: {error}", file=sys.stderr)
+        return 2
+
     store = ReceiverStore(
         arguments.database,
         arguments.heartbeat_ms,
         trusted_collectors,
         arguments.attestation_ttl_ms,
+        expected_manifests,
     )
     context: ssl.SSLContext | None = None
     if arguments.cert:

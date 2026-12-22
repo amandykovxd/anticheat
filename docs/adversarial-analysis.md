@@ -302,12 +302,13 @@ Ranked by attacker cost imposed per unit of engineering effort:
 | 7 | Dispatch-metadata validation | C5 | configured pointer/VMT watches implemented |
 
 Collector nonce attestation is implemented as a server-issued, short-lived
-challenge bound to the signed release file digest and normalized mapped-image
-digest. It raises the cost of patching the active collector and prevents
-cross-session challenge replay. It does not establish a hardware root of trust:
-a hostile kernel can redirect reads, hide executable mappings, or run the
-measurement in a clean surrogate. Risk-ordered integrity scheduling remains a
-separate control.
+challenge bound to the signed release file digest, the normalized mapped-image
+digest, and the deployment manifest the collector loaded. It raises the cost of
+patching the active collector, or of starting it with an old manifest or none,
+and prevents cross-session challenge replay. It does not establish a hardware
+root of trust: a hostile kernel can redirect reads, hide executable mappings,
+or run the measurement in a clean surrogate. Risk-ordered integrity scheduling
+remains a separate control.
 
 No item in this table makes user-mode detection unevadable. They raise the cost
 from "one afternoon" to "sustained engineering", which is the only honest goal

@@ -15,6 +15,7 @@ mkdir -p "$objects"
 
 core=()
 for source in \
+    src/attestation_response.c \
     src/dedup.c \
     src/jsonl_log.c \
     src/manifest_envelope.c \

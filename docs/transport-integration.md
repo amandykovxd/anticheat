@@ -88,6 +88,22 @@ Obtain the two trusted digests from the exact signed release binary on a clean
 Windows build host with `anticheat.exe --print-attestation-digest`. Register
 them through protected receiver configuration, not endpoint storage.
 
+### Expected manifest
+
+`--trusted-collector` identifies the collector, not the
+[deployment manifest](manifest.md) it checks files against. To require one,
+also name the signed manifest that the collector must have loaded:
+
+```text
+  --expected-manifest launcher-node-017:<sequence>:<build-id>
+```
+
+`manifest_tool.py verify` prints these values. The sequence is the lowest one
+accepted and the build ID must be equal. A fourth field,
+`:<manifest-sha256>`, accepts only that exact file. The collector ID must have
+a `--trusted-collector`, and has one expected manifest. To accept two builds
+during a rollout, register the collector under two IDs.
+
 Before launching the collector, request a fresh challenge:
 
 ```text
@@ -102,8 +118,9 @@ Pass the returned `challenge_id`, `nonce`, and reserved `session_id` to
 `--require-attestation`. The nonce is not written to the event stream; the
 collector logs its digest and a domain-separated response over the challenge,
 nonce, reserved server session, semantic version, immutable build digest, file
-digest, and normalized mapped-image digest. The shipper extracts the reserved
-session from the chained attestation event and uses it during registration.
+digest, normalized mapped-image digest, and the identity of the loaded
+manifest. The shipper extracts the reserved session from the chained
+attestation event and uses it during registration.
 
 The unauthenticated `GET /healthz` endpoint reports process availability. All
 session endpoints require the bearer credential. Place the service behind
@@ -209,6 +226,25 @@ the challenge for exactly one server session, and rejects heartbeat until the
 attestation is anchored. A response containing a different release digest,
 mapped image, nonce, or session replay is rejected.
 
+With an [expected manifest](#expected-manifest), an otherwise valid response
+is rejected with HTTP 422 and one of these codes:
+
+| Code | The collector attested |
+| --- | --- |
+| `collector_attestation_manifest_missing` | no manifest, or an unsigned `ac-manifest-v1` |
+| `collector_attestation_manifest_rollback` | a signed manifest with a lower sequence |
+| `collector_attestation_manifest_mismatch` | a signed manifest with another build ID or, if pinned, another SHA-256 |
+| `collector_attestation_downgraded` | a version 2 response, which does not cover the manifest |
+
+Without one, the receiver accepts a valid response for any manifest or none,
+and the version 2 responses that collectors up to 0.6.0 send. Upgrade the
+receiver before the collectors: an older receiver rejects version 3 responses
+as `collector_attestation_invalid`.
+
+`attested_manifest` in `GET /v1/sessions/{id}` holds the `format`, `sequence`,
+`build_id`, and `sha256` that the accepted response covers. It is `null` until
+then, and for a version 2 response.
+
 When a batch contains a `trusted_manifest_loaded` record for an
 `ac-manifest-v2` manifest, the receiver also maintains a per-application
 manifest ledger. It records the application, sequence, and build ID on the
@@ -217,7 +253,8 @@ accepted sequence per application across restarts. A batch is rejected with
 HTTP 409 `manifest_rollback` when its sequence is lower than the highest
 accepted sequence. It is rejected with `manifest_identity_conflict` when an
 already-accepted sequence reappears with a different build ID, or when one
-session reports two different manifests. A malformed signed identity returns
+session reports two different manifests or attests another one than it
+reports. A malformed signed identity returns
 HTTP 422 `manifest_identity_invalid`. This server-side check complements the
 collector's `--manifest-min-sequence` floor: an endpoint that replays an older
 but still validly signed manifest is detected even if the control-plane floor

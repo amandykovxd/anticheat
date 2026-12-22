@@ -84,9 +84,9 @@ The macOS and Linux collectors accept a subset of these options; see
 | `--manifest-sha256 <hex>` | Pin the manifest to a SHA-256 value supplied by the control plane. Required for `ac-manifest-v1`; optional with public keys. |
 | `--manifest-public-key <hex>` | Trust an Ed25519 public key for `ac-manifest-v2`. Repeatable up to 8 keys for rotation. |
 | `--manifest-min-sequence <n>` | Reject a signed manifest whose sequence is below `n`. Requires a public key. |
-| `--require-manifest` | Exit when the trusted manifest is absent or invalid. |
+| `--require-manifest` | Exit when the trusted manifest is absent or invalid. An attestation challenge is answered first, naming no manifest. |
 | `--attestation-challenge <hex>` | Set the 16-byte server challenge identifier. |
-| `--attestation-nonce <hex>` | Set the 32-byte server nonce. |
+| `--attestation-nonce <hex>` | Set the 32-byte server nonce. The response to it also covers the loaded manifest. |
 | `--attestation-session <hex>` | Bind the response to the challenge-reserved 16-byte server session. |
 | `--require-attestation` | Fail if the nonce-bound collector self-measurement is absent or inconsistent. |
 | `--print-attestation-digest` | Print release file and normalized mapped-image digests, then exit. |

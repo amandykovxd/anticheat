@@ -3335,6 +3335,7 @@ static void test_collector_attestation_current_image(void)
         L"00112233445566778899aabbccddeeff",
         L"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
         L"102132435465768798a9babbdcddedef",
+        NULL,
         &result));
     AC_CHECK(result.complete);
     AC_CHECK(result.mapped_matches_disk);
@@ -3360,11 +3361,13 @@ static void test_collector_attestation_nonce_binding(void)
         L"00112233445566778899aabbccddeeff",
         L"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
         L"102132435465768798a9babbdcddedef",
+        NULL,
         &first));
     AC_CHECK(ac_collector_attest(
         L"00112233445566778899aabbccddeeff",
         L"100102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
         L"102132435465768798a9babbdcddedef",
+        NULL,
         &second));
     AC_CHECK(strcmp(first.file_sha256, second.file_sha256) == 0);
     AC_CHECK(strcmp(
@@ -3376,6 +3379,7 @@ static void test_collector_attestation_nonce_binding(void)
         L"00112233445566778899aabbccddeeff",
         L"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
         L"ffffffffffffffffffffffffffffffff",
+        NULL,
         &third));
     AC_CHECK(strcmp(first.response_sha256, third.response_sha256) != 0);
     AC_CHECK(strcmp(
@@ -3391,17 +3395,156 @@ static void test_collector_attestation_rejects_invalid_challenge(void)
         L"short",
         L"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
         L"102132435465768798a9babbdcddedef",
+        NULL,
         &result));
     AC_CHECK(!ac_collector_attest(
         L"00112233445566778899aabbccddeeff",
         L"zz0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
         L"102132435465768798a9babbdcddedef",
+        NULL,
         &result));
     AC_CHECK(!ac_collector_attest(
         L"00112233445566778899aabbccddeeff",
         L"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
         L"short",
+        NULL,
         &result));
+}
+
+static bool ac_test_attest(
+    const AcManifest *manifest,
+    AcCollectorAttestation *result)
+{
+    return ac_collector_attest(
+        L"00112233445566778899aabbccddeeff",
+        L"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        L"102132435465768798a9babbdcddedef",
+        manifest,
+        result);
+}
+
+/* The response tells "no manifest", an unsigned pinned manifest and a signed
+   one apart, and names the one that was loaded. */
+static void test_collector_attestation_binds_manifest(void)
+{
+    static const char pinned[] =
+        "ac-manifest-v1\n"
+        "module 0000000000000000000000000000000000000000000000000000000000000000 test.dll\n";
+    AcManifest manifest;
+    AcManifestTrust trust;
+    AcCollectorAttestation none;
+    AcCollectorAttestation bound;
+    uint8_t key[1][AC_ED25519_PUBLIC_KEY_SIZE];
+    wchar_t path[MAX_PATH];
+    wchar_t pin[AC_SHA256_HEX_SIZE];
+    char digest[AC_SHA256_HEX_SIZE];
+    uint64_t size = 0;
+
+    ac_manifest_init(&manifest);
+    ac_test_signed_trust(&trust, key);
+    AC_CHECK(ac_temp_log_path(path, MAX_PATH, L"ac-attested-manifest"));
+    AC_CHECK(ac_test_attest(NULL, &none));
+    AC_CHECK(none.manifest_format == AC_ATTESTED_MANIFEST_NONE);
+
+    AC_CHECK(ac_test_write_text_file(path, g_signed_manifest));
+    AC_CHECK(ac_manifest_load_signed(&manifest, path, &trust));
+    AC_CHECK(ac_test_attest(&manifest, &bound));
+    AC_CHECK(bound.manifest_format == AC_ATTESTED_MANIFEST_V2);
+    AC_CHECK(bound.manifest_sequence == 5u);
+    AC_CHECK(strcmp(bound.manifest_build_id, manifest.envelope.build_id) == 0);
+    AC_CHECK(strcmp(bound.manifest_sha256, manifest.file_sha256) == 0);
+    AC_CHECK(strcmp(
+        bound.observed_mapped_sha256,
+        none.observed_mapped_sha256) == 0);
+    AC_CHECK(strcmp(bound.response_sha256, none.response_sha256) != 0);
+
+    /* A manifest that was not accepted counts as none. */
+    manifest.trusted = false;
+    AC_CHECK(ac_test_attest(&manifest, &bound));
+    AC_CHECK(bound.manifest_format == AC_ATTESTED_MANIFEST_NONE);
+    AC_CHECK(strcmp(bound.response_sha256, none.response_sha256) == 0);
+
+    AC_CHECK(ac_test_write_text_file(path, pinned));
+    AC_CHECK(ac_hash_file(path, digest, &size));
+    ac_test_ascii_pin_to_wide(digest, pin);
+    AC_CHECK(ac_manifest_load_pinned(&manifest, path, pin));
+    AC_CHECK(ac_test_attest(&manifest, &bound));
+    AC_CHECK(bound.manifest_format == AC_ATTESTED_MANIFEST_V1);
+    AC_CHECK(bound.manifest_sequence == 0u);
+    AC_CHECK(bound.manifest_build_id[0] == '\0');
+    AC_CHECK(strcmp(bound.manifest_sha256, digest) == 0);
+    AC_CHECK(strcmp(bound.response_sha256, none.response_sha256) != 0);
+
+    ac_manifest_free(&manifest);
+    (void)_wremove(path);
+}
+
+#if defined(_MSC_VER)
+#define AC_TEST_NOINLINE __declspec(noinline)
+#else
+#define AC_TEST_NOINLINE __attribute__((noinline))
+#endif
+
+/* Nothing calls this function, so no thread can run it while the test below
+   has one of its bytes changed. Its address is taken, which keeps the linker
+   from dropping it, and its body is unlike the other victims (/OPT:ICF). */
+AC_TEST_NOINLINE int ac_test_attestation_victim(int value);
+
+AC_TEST_NOINLINE int ac_test_attestation_victim(int value)
+{
+    return (value * 29) ^ 0x2b17;
+}
+
+/* One changed byte in this executable's mapped code must change the answer to
+   a challenge, and the original byte must bring the original answer back. */
+static void test_collector_attestation_tampered_byte(void)
+{
+    int (*volatile victim_pointer)(int) = ac_test_attestation_victim;
+    uint8_t *victim = (uint8_t *)(void *)(uintptr_t)victim_pointer;
+    AcCollectorAttestation clean;
+    AcCollectorAttestation tampered;
+    AcCollectorAttestation restored;
+    DWORD protection = 0;
+    DWORD ignored = 0;
+    uint8_t original;
+    bool attested;
+
+    AC_CHECK(ac_test_attest(NULL, &clean));
+    AC_CHECK(clean.mapped_matches_disk);
+
+    if (!VirtualProtect(victim, 1u, PAGE_EXECUTE_READWRITE, &protection)) {
+        AC_CHECK(false);
+        return;
+    }
+    original = victim[0];
+    victim[0] = (uint8_t)(original ^ 0x01u);
+    FlushInstructionCache(GetCurrentProcess(), victim, 1u);
+
+    /* The byte is put back before anything is checked. */
+    attested = ac_test_attest(NULL, &tampered);
+
+    victim[0] = original;
+    FlushInstructionCache(GetCurrentProcess(), victim, 1u);
+    (void)VirtualProtect(victim, 1u, protection, &ignored);
+
+    AC_CHECK(attested);
+    AC_CHECK(!tampered.mapped_matches_disk);
+    AC_CHECK(strcmp(
+        tampered.observed_mapped_sha256,
+        clean.observed_mapped_sha256) != 0);
+    AC_CHECK(strcmp(tampered.response_sha256, clean.response_sha256) != 0);
+    /* The file on disk, and what it should look like mapped, did not change. */
+    AC_CHECK(strcmp(tampered.file_sha256, clean.file_sha256) == 0);
+    AC_CHECK(strcmp(
+        tampered.expected_mapped_sha256,
+        clean.expected_mapped_sha256) == 0);
+
+    AC_CHECK(ac_test_attest(NULL, &restored));
+    AC_CHECK(restored.mapped_matches_disk);
+    AC_CHECK(strcmp(
+        restored.observed_mapped_sha256,
+        clean.observed_mapped_sha256) == 0);
+    AC_CHECK(strcmp(restored.response_sha256, clean.response_sha256) == 0);
 }
 
 typedef void (*AcCoreTestFunction)(void);
@@ -3443,6 +3586,8 @@ static const AcCoreTestCase g_test_cases[] = {
     {"attestation_current_image", test_collector_attestation_current_image},
     {"attestation_nonce_binding", test_collector_attestation_nonce_binding},
     {"attestation_invalid", test_collector_attestation_rejects_invalid_challenge},
+    {"attestation_manifest", test_collector_attestation_binds_manifest},
+    {"attestation_tampered_byte", test_collector_attestation_tampered_byte},
     {"dispatch_watch_pointer", test_dispatch_watch_pointer_parse},
     {"dispatch_watch_vtable", test_dispatch_watch_vtable_parse},
     {"dispatch_watch_invalid", test_dispatch_watch_rejects_invalid_specs},

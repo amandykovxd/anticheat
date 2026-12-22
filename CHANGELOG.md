@@ -34,6 +34,21 @@ that made the change.
 
 ### Added
 
+- **The attestation response names the loaded manifest** (part of
+  [#21](https://github.com/amandykovxd/anticheat/issues/21)). The Windows
+  collector's answer to a server challenge now also covers the format,
+  sequence, build ID and SHA-256 of the deployment manifest it loaded, or
+  that it loaded none. `collector_attestation_observed` gains
+  `response_version` (`3`), `manifest_format`, `manifest_sequence`,
+  `manifest_build_id` and `manifest_sha256`, and now comes after the manifest
+  events. `reference_receiver.py --expected-manifest` rejects a collector that
+  attests no signed manifest, an older one, one for another build, or a
+  version 2 response, which does not cover the manifest. Without that option,
+  version 2 responses from collectors up to 0.6.0 are still accepted. Upgrade
+  the receiver before the collectors: an older receiver rejects version 3.
+  New Windows tests change one byte of the mapped image and run the built
+  collector against the receiver
+  ([#102](https://github.com/amandykovxd/anticheat/pull/102)).
 - A post on six public CS2 cheats, what traces they leave and which
   collector events cover them, on the project site
   ([#100](https://github.com/amandykovxd/anticheat/pull/100)).

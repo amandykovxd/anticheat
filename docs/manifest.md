@@ -200,6 +200,10 @@ public keys and the current minimum sequence through the authenticated
 launcher/control-plane channel. `--manifest-sha256` may additionally pin the
 exact signed file.
 
+These options run on the endpoint. The receiver can check on its own which
+manifest a collector loaded: see
+[Expected manifest](transport-integration.md#expected-manifest).
+
 ## Unsigned `ac-manifest-v1`
 
 The unsigned `ac-manifest-v1` format remains accepted only with

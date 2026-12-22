@@ -257,8 +257,12 @@ For registered release identities, the receiver also issues a short-lived
 nonce and validates `collector_attestation_observed` before accepting
 heartbeat. This detects stale responses, a collector binary different from the
 configured release, and mapped executable-section modification at the time of
-measurement. It is not hardware attestation: hostile kernel code can falsify
-the process view or execute the measurement in a clean surrogate process.
+measurement. With `--expected-manifest` it also detects a collector that loaded
+no signed manifest, an older one, or one for another build. It is not hardware
+attestation: hostile kernel code can falsify the process view or execute the
+measurement in a clean surrogate process. The response also contains no
+secret. Code that controls the endpoint has the nonce and can compute a valid
+response, for any manifest, without loading it.
 
 ## Driver signing and deployment
 

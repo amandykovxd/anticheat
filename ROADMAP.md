@@ -26,6 +26,7 @@ Implemented:
 - control-plane-pinned module and driver manifest enforcement;
 - Ed25519-signed `ac-manifest-v2` with build ID, validity window, key
   rotation, and a control-plane rollback floor;
+- manifest identity in the attestation response, checked by the receiver;
 - PE section, IAT, EAT, configured function-pointer, and VMT validation.
 
 Not yet completed:
@@ -33,7 +34,6 @@ Not yet completed:
 - production driver package signing;
 - Driver Verifier and HLK validation;
 - KMDF migration evaluation;
-- manifest identity in the attestation response;
 - measured compatibility and false-positive datasets.
 
 ## Milestone 1: kernel build and verification pipeline — partial
@@ -132,9 +132,9 @@ ID, monotonic sequence, and validity window; the collector accepts up to eight
 rotation keys and rejects sequences below the control-plane floor. The
 reference receiver keeps a per-application sequence ledger and rejects
 rollback and conflicting build IDs. Signed entries may also pin the exact file
-size and the path relative to the application directory. Remaining: manifest
-identity inside the attestation response and Authenticode publisher
-constraints.
+size and the path relative to the application directory. The attestation
+response names the loaded manifest, and the receiver can require a specific
+one. Remaining: Authenticode publisher constraints.
 
 Deliverables:
 

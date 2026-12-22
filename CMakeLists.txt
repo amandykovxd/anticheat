@@ -13,6 +13,7 @@ endfunction()
 # Portable core: hashing, escaping, range index and event de-duplication.
 # It has no Windows dependency so the logic can be built and tested anywhere.
 add_library(anticheat_portable STATIC
+    src/attestation_response.c
     src/dedup.c
     src/ed25519.c
     src/jsonl_log.c
@@ -128,6 +129,7 @@ if(BUILD_TESTING)
         jsonl_log_placeholder
         jsonl_log_write_failure
         jsonl_log_rotation
+        attestation_response_vectors
     )
     foreach(test_case IN LISTS AC_PORTABLE_TEST_CASES)
         add_test(
@@ -538,6 +540,8 @@ if(BUILD_TESTING)
         attestation_current_image
         attestation_nonce_binding
         attestation_invalid
+        attestation_manifest
+        attestation_tampered_byte
         dispatch_watch_pointer
         dispatch_watch_vtable
         dispatch_watch_invalid
@@ -588,6 +592,25 @@ if(BUILD_TESTING)
             PROPERTIES LABELS "cli;windows" TIMEOUT 30
         )
     endforeach()
+
+    if(Python3_Interpreter_FOUND)
+        add_test(
+            NAME windows.attested_manifest
+            COMMAND
+                ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_attested_manifest.py"
+                --collector $<TARGET_FILE:anticheat>
+                --pointer-bytes ${CMAKE_SIZEOF_VOID_P}
+        )
+        set_tests_properties(
+            windows.attested_manifest
+            PROPERTIES
+                LABELS "windows;integration"
+                TIMEOUT 120
+                ENVIRONMENT
+                    "PYTHONDONTWRITEBYTECODE=1;PYTHONWARNINGS=error::ResourceWarning"
+        )
+    endif()
 endif()
 
 install(TARGETS anticheat anticheat_watchdog_service RUNTIME DESTINATION bin)

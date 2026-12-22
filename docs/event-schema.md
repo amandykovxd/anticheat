@@ -157,20 +157,38 @@ Fields:
 - `expected_mapped_sha256`;
 - `observed_mapped_sha256`;
 - `response_sha256`;
+- `response_version`: `3`. Collectors up to 0.6.0 do not write this field or
+  the `manifest_` fields; their response is version 2;
+- `manifest_format`: the deployment manifest the collector had loaded when it
+  answered: `none`, `ac-manifest-v1`, or `ac-manifest-v2`. A manifest that was
+  rejected counts as `none`;
+- `manifest_sequence` and `manifest_build_id`: from the signed manifest;
+  `null` unless the format is `ac-manifest-v2`;
+- `manifest_sha256`: digest of the manifest file; `null` for `none`;
 - `executable_sections` and `executable_bytes`;
 - `mapped_matches_disk`;
 - `complete`;
 - `normalization`: `pe_relocations_iat_unbacked_masked_v1`.
 
-The response is
-`SHA256("ac-collector-attestation-v2" || challenge_id || nonce ||
+The version 3 response is
+`SHA256("ac-collector-attestation-v3" || challenge_id || nonce ||
 server_session_id || version_length_u8 || collector_version ||
-collector_build_id || file_sha256 || observed_mapped_sha256)`, where hash and
-identifier values after the domain are decoded bytes. The reference receiver
-compares the version, build, file, and normalized mapped
-digests to its configured signed-release identity and consumes each challenge
-for one session. This remains software attestation and does not survive a
-fully hostile kernel.
+collector_build_id || file_sha256 || observed_mapped_sha256 ||
+manifest_format_u8 || manifest_sequence_u64be || manifest_build_id ||
+manifest_sha256)`, where hash and identifier values after the domain are
+decoded bytes. `manifest_format_u8` is `0` for `none`, `1` for
+`ac-manifest-v1`, and `2` for `ac-manifest-v2`. A field that is `null` in the
+event is hashed as zero bytes. The version 2 response has the domain
+`ac-collector-attestation-v2` and ends after `observed_mapped_sha256`, so it
+says nothing about the manifest. The receiver rejects one whose event has a
+`manifest_` field that is not `null`.
+
+The reference receiver compares the version, build, file, and normalized
+mapped digests to its configured signed-release identity, optionally compares
+the manifest with an expected one
+([Transport integration](transport-integration.md#expected-manifest)), and
+consumes each challenge for one session. This remains software attestation
+and does not survive a fully hostile kernel.
 
 ### `waiting_for_process`
 

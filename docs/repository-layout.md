@@ -29,6 +29,7 @@ src/
   authenticode.c          user-mode WinVerifyTrust checks for publisher entries
   ed25519.c               SHA-512 and Ed25519 signature verification
   attestation.c           nonce-bound collector self-measurement
+  attestation_response.c  portable encoding of the attestation response
   schedule.c              randomized scan-interval scheduling
   integrity.c             PE section, import and export validation
   log.c                   JSONL output, rotation, integrity chain
@@ -42,7 +43,9 @@ tests/
   test_portable.c                 portable unit tests
   test_transport.py               remote anchoring and spool tests
   test_manifest_tool.py           manifest signing format and CLI tests
+  test_windows_attested_manifest.py collector-to-receiver attestation test
   fixtures/manifest_entry_cases.txt  entry grammar cases shared by C and Python
+  fixtures/attestation_response_cases.txt  response vectors shared by C and Python
   test_watchdog.py                watchdog identity, restart, and terminal-state tests
   test_verify_log.py              log-chain verifier robustness tests
   test_linux_suspicious_fixture.py Linux suspicious-mapping integration test

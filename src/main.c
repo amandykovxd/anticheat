@@ -195,7 +195,7 @@ static bool ac_print_attestation_digest(void)
         L"00000000000000000000000000000000";
     AcCollectorAttestation result;
 
-    if (!ac_collector_attest(challenge, nonce, session, &result)) {
+    if (!ac_collector_attest(challenge, nonce, session, NULL, &result)) {
         fwprintf(
             stderr,
             L"Cannot calculate collector attestation identity: %lu\n",
@@ -813,40 +813,6 @@ int wmain(int argc, wchar_t **argv)
     ac_log_event(&logger, AC_SEVERITY_INFO, "agent_started", 0, details);
     ac_log_collector_identity(&logger);
 
-    if (options->attestation_challenge != NULL) {
-        if (!ac_collector_attest(
-                options->attestation_challenge,
-                options->attestation_nonce,
-                options->attestation_session,
-                &attestation)) {
-            ac_log_win32_error_severity(
-                &logger,
-                AC_SEVERITY_HIGH,
-                "collector_attestation_failed",
-                0,
-                GetLastError());
-            if (options->require_attestation) {
-                exit_code = AC_EXIT_ACCESS_DENIED;
-                goto cleanup;
-            }
-        } else {
-            ac_log_collector_attestation(&logger, 0, 0, &attestation);
-            attestation_complete = attestation.mapped_matches_disk;
-            if (!attestation_complete && options->require_attestation) {
-                exit_code = AC_EXIT_ACCESS_DENIED;
-                goto cleanup;
-            }
-        }
-    } else {
-        ac_log_event(
-            &logger,
-            AC_SEVERITY_MEDIUM,
-            "collector_attestation_unavailable",
-            0,
-            "{\"reason\":\"server_challenge_not_supplied\","
-            "\"freshness_proof\":false}");
-    }
-
     if (options->manifest_path != NULL &&
         options->manifest_public_key_count != 0) {
         AcManifestTrust trust;
@@ -874,10 +840,6 @@ int wmain(int argc, wchar_t **argv)
                 "trusted_manifest_rejected",
                 0,
                 rejection_details);
-            if (options->require_manifest) {
-                exit_code = AC_EXIT_ACCESS_DENIED;
-                goto cleanup;
-            }
         } else {
             char manifest_details[768];
             manifest_ready = true;
@@ -922,10 +884,6 @@ int wmain(int argc, wchar_t **argv)
                 "trusted_manifest_rejected",
                 0,
                 GetLastError());
-            if (options->require_manifest) {
-                exit_code = AC_EXIT_ACCESS_DENIED;
-                goto cleanup;
-            }
         } else {
             char manifest_details[256];
             manifest_ready = true;
@@ -953,6 +911,51 @@ int wmain(int argc, wchar_t **argv)
             "{\"module_authorization\":false,"
             "\"driver_authorization\":false,"
             "\"required_action\":\"supply_control_plane_pin\"}");
+    }
+
+    /*
+     * The response names the loaded manifest, so the challenge is answered only
+     * now. A required manifest that was rejected ends the run after the answer:
+     * the log then still tells the shipper which server session it belongs to.
+     */
+    if (options->attestation_challenge != NULL) {
+        if (!ac_collector_attest(
+                options->attestation_challenge,
+                options->attestation_nonce,
+                options->attestation_session,
+                manifest_ready ? &manifest : NULL,
+                &attestation)) {
+            ac_log_win32_error_severity(
+                &logger,
+                AC_SEVERITY_HIGH,
+                "collector_attestation_failed",
+                0,
+                GetLastError());
+            if (options->require_attestation) {
+                exit_code = AC_EXIT_ACCESS_DENIED;
+                goto cleanup;
+            }
+        } else {
+            ac_log_collector_attestation(&logger, 0, 0, &attestation);
+            attestation_complete = attestation.mapped_matches_disk;
+            if (!attestation_complete && options->require_attestation) {
+                exit_code = AC_EXIT_ACCESS_DENIED;
+                goto cleanup;
+            }
+        }
+    } else {
+        ac_log_event(
+            &logger,
+            AC_SEVERITY_MEDIUM,
+            "collector_attestation_unavailable",
+            0,
+            "{\"reason\":\"server_challenge_not_supplied\","
+            "\"freshness_proof\":false}");
+    }
+
+    if (options->require_manifest && !manifest_ready) {
+        exit_code = AC_EXIT_ACCESS_DENIED;
+        goto cleanup;
     }
 
     if (!ac_query_runtime_kernel_posture(&runtime_kernel_posture)) {
@@ -1240,6 +1243,7 @@ int wmain(int argc, wchar_t **argv)
                     options->attestation_challenge,
                     options->attestation_nonce,
                     options->attestation_session,
+                    manifest_ready ? &manifest : NULL,
                     &attestation)) {
                 attestation_complete = false;
                 ac_log_win32_error_severity(
