@@ -220,14 +220,16 @@ def main() -> int:
                 if attested != [identity] * (2 if exit_code == 0 else 1):
                     raise RuntimeError(f"attested {attested}; {context}")
 
-                # The receiver takes one answer per challenge, so ship the log
-                # up to the first. Recurring challenges are the rest of #21.
-                first = names.index("collector_attestation_observed")
-                code = deliver(store, directory, lines[: first + 1])
+                # The complete log, with the answer repeated after the scan.
+                code = deliver(store, directory, lines)
                 if code != error_code:
                     raise RuntimeError(f"receiver answered {code}; {context}")
                 state = store.session_status(challenge["session_id"])
-                if state["attestation_verified"] is not (error_code is None):
+                accepted = events[-1]["seq"] if error_code is None else 0
+                if (
+                    state["attestation_verified"] is not (error_code is None)
+                    or state["last_event_seq"] != accepted
+                ):
                     raise RuntimeError(f"unexpected session state {state}; {context}")
                 print(f"{name}: attested {identity['manifest_format']}, receiver: {code}")
         finally:

@@ -28,8 +28,8 @@ engine-integration suites.
 
 `windows.attested_manifest` runs the built collector with a server challenge
 and a signed, an outdated, an unsigned, a rejected, and no manifest, ships each
-log to the reference receiver, and checks the attested identity and the
-receiver's answer.
+complete log to the reference receiver, and checks the attested identity and
+the receiver's answer.
 
 The transport CTest entry contains
 105 protocol, attestation, manifest-ledger, correlation, persistence,
