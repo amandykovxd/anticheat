@@ -2967,6 +2967,7 @@ static void test_attestation_response_vectors(void)
         return;
     }
     while (fgets(line, (int)sizeof(line), file) != NULL) {
+        size_t length = strlen(line);
         char *fields[12];
         char *cursor = line;
         size_t count = 0;
@@ -2975,7 +2976,11 @@ static void test_attestation_response_vectors(void)
         if (line[0] == '#') {
             continue;
         }
-        line[strcspn(line, "\r\n")] = '\0';
+        AC_CHECK(length != 0 && line[length - 1u] == '\n');
+        if (length == 0 || line[length - 1u] != '\n') {
+            break;
+        }
+        line[length - 1u] = '\0';
         while (cursor != NULL && count < sizeof(fields) / sizeof(fields[0])) {
             fields[count++] = cursor;
             cursor = strchr(cursor, ' ');
