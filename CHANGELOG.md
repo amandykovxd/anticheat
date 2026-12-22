@@ -154,8 +154,10 @@ that made the change.
   shipper then stopped with exit code 4. The receiver now verifies a repeated
   answer in full and accepts it in the same session if it names the same
   manifest as the first one. This affects 0.4.0 to 0.6.0: update the receiver;
-  collectors and shippers need no change. A repeated answer proves nothing
-  about freshness, because the nonce is the same
+  collectors and shippers need no change. An endpoint that has already stopped
+  also needs a new log and a new spool, because the rejected batch blocks the
+  old spool. A repeated answer proves nothing about freshness, because the
+  nonce is the same
   ([#104](https://github.com/amandykovxd/anticheat/pull/104)).
 
 - **A reused thread ID no longer produces a false

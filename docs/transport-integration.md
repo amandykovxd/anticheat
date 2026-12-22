@@ -350,6 +350,12 @@ investigation. Connection failures, timeouts, and HTTP 5xx responses are
 transient. Do not automatically reset the spool or create a replacement
 session after a permanent chain or sequence failure.
 
+A rejected batch stays first in the spool. The shipper stops at it again on
+every start, and no later session from that endpoint is delivered. If the
+server session is still open once the cause is fixed, the batch is delivered.
+If it has ended, move the log and the spool aside together, as evidence, and
+start with new ones.
+
 The reference receiver answers every request it has read, including failed
 ones, with a JSON error body:
 
