@@ -12,8 +12,8 @@ instructions are in [Building](building.md).
 
 ## Test inventory
 
-Windows builds register 112 independent CTest cases: 50 portable algorithms,
-the PE fixture reproducibility check, 51 Windows collector/core behaviors,
+Windows builds register 113 independent CTest cases: 50 portable algorithms,
+the PE fixture reproducibility check, 52 Windows collector/core behaviors,
 3 CLI contracts, the attested-manifest end-to-end test, and the transport,
 manifest-signing, log-verifier, watchdog, and engine-integration suites.
 macOS builds register 64 cases: 50 portable cases, the PE fixture check,
@@ -43,7 +43,7 @@ runs the example game backend against a live receiver, and builds the
 Unreal, Godot and Unity packages from a stand-in collector to check that each
 puts the collector where its engine code looks for it.
 
-The Windows CI matrix rejects a configuration that does not expose exactly 112
+The Windows CI matrix rejects a configuration that does not expose exactly 113
 independent CTest entries. A core case that needs something the host does not
 have exits with code 77 and CTest reports it as skipped rather than passed:
 `core.manifest_publisher_catalog` needs a Windows system DLL without an

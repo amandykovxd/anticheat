@@ -541,6 +541,7 @@ if(BUILD_TESTING)
         attestation_nonce_binding
         attestation_invalid
         attestation_manifest
+        attestation_tampered_byte
         dispatch_watch_pointer
         dispatch_watch_vtable
         dispatch_watch_invalid

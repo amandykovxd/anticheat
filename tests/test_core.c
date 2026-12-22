@@ -3479,6 +3479,74 @@ static void test_collector_attestation_binds_manifest(void)
     (void)_wremove(path);
 }
 
+#if defined(_MSC_VER)
+#define AC_TEST_NOINLINE __declspec(noinline)
+#else
+#define AC_TEST_NOINLINE __attribute__((noinline))
+#endif
+
+/* Nothing calls this function, so no thread can run it while the test below
+   has one of its bytes changed. Its address is taken, which keeps the linker
+   from dropping it, and its body is unlike the other victims (/OPT:ICF). */
+AC_TEST_NOINLINE int ac_test_attestation_victim(int value);
+
+AC_TEST_NOINLINE int ac_test_attestation_victim(int value)
+{
+    return (value * 29) ^ 0x2b17;
+}
+
+/* One changed byte in this executable's mapped code must change the answer to
+   a challenge, and the original byte must bring the original answer back. */
+static void test_collector_attestation_tampered_byte(void)
+{
+    int (*volatile victim_pointer)(int) = ac_test_attestation_victim;
+    uint8_t *victim = (uint8_t *)(void *)(uintptr_t)victim_pointer;
+    AcCollectorAttestation clean;
+    AcCollectorAttestation tampered;
+    AcCollectorAttestation restored;
+    DWORD protection = 0;
+    DWORD ignored = 0;
+    uint8_t original;
+    bool attested;
+
+    AC_CHECK(ac_test_attest(NULL, &clean));
+    AC_CHECK(clean.mapped_matches_disk);
+
+    if (!VirtualProtect(victim, 1u, PAGE_EXECUTE_READWRITE, &protection)) {
+        AC_CHECK(false);
+        return;
+    }
+    original = victim[0];
+    victim[0] = (uint8_t)(original ^ 0x01u);
+    FlushInstructionCache(GetCurrentProcess(), victim, 1u);
+
+    /* The byte is put back before anything is checked. */
+    attested = ac_test_attest(NULL, &tampered);
+
+    victim[0] = original;
+    FlushInstructionCache(GetCurrentProcess(), victim, 1u);
+    (void)VirtualProtect(victim, 1u, protection, &ignored);
+
+    AC_CHECK(attested);
+    AC_CHECK(!tampered.mapped_matches_disk);
+    AC_CHECK(strcmp(
+        tampered.observed_mapped_sha256,
+        clean.observed_mapped_sha256) != 0);
+    AC_CHECK(strcmp(tampered.response_sha256, clean.response_sha256) != 0);
+    /* The file on disk, and what it should look like mapped, did not change. */
+    AC_CHECK(strcmp(tampered.file_sha256, clean.file_sha256) == 0);
+    AC_CHECK(strcmp(
+        tampered.expected_mapped_sha256,
+        clean.expected_mapped_sha256) == 0);
+
+    AC_CHECK(ac_test_attest(NULL, &restored));
+    AC_CHECK(restored.mapped_matches_disk);
+    AC_CHECK(strcmp(
+        restored.observed_mapped_sha256,
+        clean.observed_mapped_sha256) == 0);
+    AC_CHECK(strcmp(restored.response_sha256, clean.response_sha256) == 0);
+}
+
 typedef void (*AcCoreTestFunction)(void);
 
 typedef struct AcCoreTestCase {
@@ -3519,6 +3587,7 @@ static const AcCoreTestCase g_test_cases[] = {
     {"attestation_nonce_binding", test_collector_attestation_nonce_binding},
     {"attestation_invalid", test_collector_attestation_rejects_invalid_challenge},
     {"attestation_manifest", test_collector_attestation_binds_manifest},
+    {"attestation_tampered_byte", test_collector_attestation_tampered_byte},
     {"dispatch_watch_pointer", test_dispatch_watch_pointer_parse},
     {"dispatch_watch_vtable", test_dispatch_watch_vtable_parse},
     {"dispatch_watch_invalid", test_dispatch_watch_rejects_invalid_specs},
