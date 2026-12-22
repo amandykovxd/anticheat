@@ -212,7 +212,7 @@ verification.
 
 | Method and path | Function |
 | --- | --- |
-| `POST /v1/attestations/challenges` | Issue a short-lived one-time nonce for a registered collector identity. |
+| `POST /v1/attestations/challenges` | Issue a short-lived nonce for one session of a registered collector identity. |
 | `POST /v1/sessions` | Idempotently register a client session and return a server session ID. |
 | `POST /v1/sessions/{id}/batches` | Verify and anchor the next ordered event batch. |
 | `POST /v1/sessions/{id}/heartbeat` | Confirm liveness and the latest accepted remote anchor. |
@@ -225,6 +225,20 @@ For configured trusted collectors, the receiver validates
 the challenge for exactly one server session, and rejects heartbeat until the
 attestation is anchored. A response containing a different release digest,
 mapped image, nonce, or session replay is rejected.
+
+The collector measures itself and answers the same challenge again after every
+scan. The receiver verifies each of these answers in full, also after the
+challenge has expired, and rejects the batch if one is not valid. It returns
+HTTP 409 `manifest_identity_conflict` if one names another manifest than the
+first answer did. A valid repeat changes no session state. It proves nothing
+about freshness: the nonce is the same, so code on the endpoint can save or
+precompute the answer. Only a new session gets a new nonce; recurring
+challenges are the open part of
+[issue #21](https://github.com/amandykovxd/anticheat/issues/21).
+
+Every answer is checked against the receiver's current configuration. After a
+restart with other `--trusted-collector` or `--expected-manifest` values, a
+running session that does not match them is rejected at its next scan.
 
 With an [expected manifest](#expected-manifest), an otherwise valid response
 is rejected with HTTP 422 and one of these codes:
