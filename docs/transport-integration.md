@@ -203,6 +203,20 @@ Run `--once` to ingest the currently retained records, flush all available
 batches, send one heartbeat, and exit. Continuous mode polls for new records
 and retries transient transport failures with bounded exponential backoff.
 
+### First attestation answer
+
+The Windows collector logs its first answer to a challenge shortly after the
+record that opens the session. A shipper that reads the log in between holds
+the session back and reads the log again, for at most 10 seconds. After that it
+registers the session without a reservation, which the receiver refuses for a
+trusted collector with HTTP 409 `attestation_session_required`. This also
+applies to `--once`, which prints one line for each read; the last line is the
+result.
+
+The shipper does not wait if the log has `collector_attestation_unavailable`,
+which means that the collector was given no challenge. Sessions of the macOS
+and Linux collectors are registered at once.
+
 ## Protocol
 
 Protocol version 1 uses JSON requests and responses. Batch `records` are JSON

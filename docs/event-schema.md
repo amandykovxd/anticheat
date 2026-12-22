@@ -149,6 +149,12 @@ Severity: `info` for a complete matching image, `high` for a mismatch.
 Written at startup and again after every scan, each time with a new
 measurement but for the same challenge.
 
+A collector that was given no challenge writes
+`collector_attestation_unavailable` (`medium`) at startup and never answers. If
+an answer fails, `collector_attestation_failed` (`high`) is written in its
+place, and the next scan can still bring one. The shipper relies on this when
+it [waits for the first answer](transport-integration.md#first-attestation-answer).
+
 Fields:
 
 - `scan_id`;

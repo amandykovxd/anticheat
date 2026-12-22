@@ -148,6 +148,18 @@ that made the change.
 
 ### Fixed
 
+- **The shipper waits for the collector's first attestation answer.** If it
+  read a new session before the Windows collector had logged that answer, it
+  registered the session without the server session reserved for it. The
+  receiver refuses this for a trusted collector with 409
+  `attestation_session_required`, so the shipper stopped with exit code 4, and
+  did so again on every later start. It now holds the session back until the
+  log has the answer or `collector_attestation_unavailable`, for at most 10
+  seconds. This affects 0.4.0 to 0.6.0: update the shipper; collectors and
+  receivers need no change. A session that is already stuck is then delivered
+  if its challenge is still valid. Otherwise start with a new log and a new
+  spool
+  ([#106](https://github.com/amandykovxd/anticheat/pull/106)).
 - **An attested session no longer stops after its first scan.** The collector
   answers its server challenge again after every scan. The reference receiver
   rejected each later answer with 409 `collector_attestation_replayed`, and the
