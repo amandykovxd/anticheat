@@ -12,10 +12,10 @@ instructions are in [Building](building.md).
 
 ## Test inventory
 
-Windows builds register 110 independent CTest cases: 50 portable algorithms,
-the PE fixture reproducibility check, 50 Windows collector/core behaviors,
-3 CLI contracts, and the transport, manifest-signing, log-verifier,
-watchdog, and engine-integration suites.
+Windows builds register 112 independent CTest cases: 50 portable algorithms,
+the PE fixture reproducibility check, 51 Windows collector/core behaviors,
+3 CLI contracts, the attested-manifest end-to-end test, and the transport,
+manifest-signing, log-verifier, watchdog, and engine-integration suites.
 macOS builds register 64 cases: 50 portable cases, the PE fixture check,
 3 CLI contracts, one live
 self-scan, one suspicious-region integration test, one log-rotation
@@ -25,6 +25,11 @@ Linux builds register 63 cases: 50 portable cases, the PE fixture check, 3 Linux
 contracts, one suspicious-mapping test, one process-audit test, the end-to-end
 demo, and the transport, manifest-signing, log-verifier, watchdog, and
 engine-integration suites.
+
+`windows.attested_manifest` runs the built collector with a server challenge
+and a signed, an outdated, an unsigned, a rejected, and no manifest, ships each
+log to the reference receiver, and checks the attested identity and the
+receiver's answer.
 
 The transport CTest entry contains
 99 protocol, attestation, manifest-ledger, correlation, persistence,
@@ -38,7 +43,7 @@ runs the example game backend against a live receiver, and builds the
 Unreal, Godot and Unity packages from a stand-in collector to check that each
 puts the collector where its engine code looks for it.
 
-The Windows CI matrix rejects a configuration that does not expose exactly 110
+The Windows CI matrix rejects a configuration that does not expose exactly 112
 independent CTest entries. A core case that needs something the host does not
 have exits with code 77 and CTest reports it as skipped rather than passed:
 `core.manifest_publisher_catalog` needs a Windows system DLL without an

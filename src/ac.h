@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include "ac_driver_protocol.h"
+#include "attestation_response.h"
 #include "dedup.h"
 #include "manifest.h"
 #include "pe.h"
@@ -81,6 +82,10 @@ typedef struct AcCollectorAttestation {
     char expected_mapped_sha256[AC_SHA256_HEX_SIZE];
     char observed_mapped_sha256[AC_SHA256_HEX_SIZE];
     char response_sha256[AC_SHA256_HEX_SIZE];
+    AcAttestedManifestFormat manifest_format;
+    uint64_t manifest_sequence;
+    char manifest_build_id[AC_SHA256_HEX_SIZE];
+    char manifest_sha256[AC_SHA256_HEX_SIZE];
     size_t executable_sections;
     uint64_t executable_bytes;
     bool mapped_matches_disk;
@@ -382,10 +387,16 @@ void ac_log_win32_error_severity(
     DWORD pid,
     DWORD error_code);
 
+/*
+ * Measures this executable's mapped code and answers a server challenge.
+ * `manifest` is the manifest files are authorized with; NULL, or one that was
+ * not accepted, is attested as "no manifest loaded".
+ */
 bool ac_collector_attest(
     const wchar_t *challenge_id,
     const wchar_t *nonce,
     const wchar_t *server_session_id,
+    const AcManifest *manifest,
     AcCollectorAttestation *result);
 void ac_log_collector_attestation(
     AcLogger *logger,

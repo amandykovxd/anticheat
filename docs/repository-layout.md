@@ -43,6 +43,7 @@ tests/
   test_portable.c                 portable unit tests
   test_transport.py               remote anchoring and spool tests
   test_manifest_tool.py           manifest signing format and CLI tests
+  test_windows_attested_manifest.py collector-to-receiver attestation test
   fixtures/manifest_entry_cases.txt  entry grammar cases shared by C and Python
   fixtures/attestation_response_cases.txt  response vectors shared by C and Python
   test_watchdog.py                watchdog identity, restart, and terminal-state tests

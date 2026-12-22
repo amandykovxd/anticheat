@@ -6,7 +6,16 @@
 #include <string.h>
 
 #define AC_ATTESTATION_FILE_LIMIT (256ull * 1024ull * 1024ull)
-#define AC_ATTESTATION_DOMAIN "ac-collector-attestation-v2"
+/*
+ * Domain of the mapped-image digests. The response has a versioned domain of
+ * its own (attestation_response.c). This one does not change with it, so the
+ * mapped digest that a receiver registers keeps its definition.
+ */
+#define AC_ATTESTATION_IMAGE_DOMAIN "ac-collector-attestation-v2"
+
+_Static_assert(
+    AC_ATTESTATION_CHALLENGE_BYTES == AC_ATTESTATION_RESPONSE_ID_BYTES,
+    "challenge ID size differs between the collector and the response");
 
 static bool ac_attestation_parse_hex_wide(
     const wchar_t *text,
@@ -43,6 +52,56 @@ static bool ac_attestation_parse_hex_wide(
     }
     canonical_out[byte_count * 2u] = '\0';
     return true;
+}
+
+static bool ac_attestation_parse_digest(
+    const char *text,
+    uint8_t digest_out[AC_SHA256_DIGEST_SIZE],
+    char canonical_out[AC_SHA256_HEX_SIZE])
+{
+    wchar_t wide[AC_SHA256_HEX_SIZE];
+    size_t index;
+
+    if (strlen(text) != AC_SHA256_HEX_SIZE - 1u) {
+        return false;
+    }
+    for (index = 0; index < AC_SHA256_HEX_SIZE; ++index) {
+        wide[index] = (wchar_t)text[index];
+    }
+    return ac_attestation_parse_hex_wide(
+        wide,
+        AC_SHA256_DIGEST_SIZE,
+        digest_out,
+        canonical_out);
+}
+
+/* Without a manifest, or with one that was not accepted, both structures keep
+   the format AC_ATTESTED_MANIFEST_NONE and zeroed fields. */
+static bool ac_attestation_bind_manifest(
+    const AcManifest *manifest,
+    AcAttestationResponseInput *input,
+    AcCollectorAttestation *result)
+{
+    if (manifest == NULL || !manifest->trusted) {
+        return true;
+    }
+    input->manifest_format = AC_ATTESTED_MANIFEST_V1;
+    if (manifest->signed_envelope) {
+        input->manifest_format = AC_ATTESTED_MANIFEST_V2;
+        input->manifest_sequence = manifest->envelope.sequence;
+        if (!ac_attestation_parse_digest(
+                manifest->envelope.build_id,
+                input->manifest_build_id,
+                result->manifest_build_id)) {
+            return false;
+        }
+    }
+    result->manifest_format = input->manifest_format;
+    result->manifest_sequence = input->manifest_sequence;
+    return ac_attestation_parse_digest(
+        manifest->file_sha256,
+        input->manifest_sha256,
+        result->manifest_sha256);
 }
 
 static bool ac_attestation_image_path(wchar_t **path_out)
@@ -146,57 +205,53 @@ bool ac_collector_attest(
     const wchar_t *challenge_id,
     const wchar_t *nonce,
     const wchar_t *server_session_id,
+    const AcManifest *manifest,
     AcCollectorAttestation *result)
 {
-    uint8_t challenge_bytes[AC_ATTESTATION_CHALLENGE_BYTES];
-    uint8_t nonce_bytes[AC_SHA256_DIGEST_SIZE];
-    uint8_t session_bytes[16];
+    AcAttestationResponseInput input;
     char session_canonical[33];
     char nonce_canonical[AC_SHA256_HEX_SIZE];
     uint8_t *file_data = NULL;
     size_t file_size = 0;
     wchar_t *path = NULL;
-    uint8_t file_digest[AC_SHA256_DIGEST_SIZE];
     uint8_t expected_digest[AC_SHA256_DIGEST_SIZE];
-    uint8_t observed_digest[AC_SHA256_DIGEST_SIZE];
     uint8_t nonce_digest[AC_SHA256_DIGEST_SIZE];
     uint8_t response_digest[AC_SHA256_DIGEST_SIZE];
     AcSha256 expected_hash;
     AcSha256 observed_hash;
-    AcSha256 response_hash;
     AcPeImage image;
     AcPeMask mask;
     HMODULE module;
     MODULEINFO module_info;
     uint16_t section_index;
     bool success = false;
-    const size_t version_length = strlen(AC_AGENT_VERSION);
 
     if (result == NULL) {
         SetLastError(ERROR_INVALID_PARAMETER);
         return false;
     }
     memset(result, 0, sizeof(*result));
+    memset(&input, 0, sizeof(input));
     if (!ac_attestation_parse_hex_wide(
             challenge_id,
-            sizeof(challenge_bytes),
-            challenge_bytes,
+            sizeof(input.challenge_id),
+            input.challenge_id,
             result->challenge_id) ||
         !ac_attestation_parse_hex_wide(
             nonce,
-            sizeof(nonce_bytes),
-            nonce_bytes,
+            sizeof(input.nonce),
+            input.nonce,
             nonce_canonical) ||
         !ac_attestation_parse_hex_wide(
             server_session_id,
-            sizeof(session_bytes),
-            session_bytes,
+            sizeof(input.session_id),
+            input.session_id,
             session_canonical) ||
-        version_length == 0 || version_length > UINT8_MAX) {
+        !ac_attestation_bind_manifest(manifest, &input, result)) {
         SetLastError(ERROR_INVALID_DATA);
         return false;
     }
-    ac_sha256(nonce_bytes, sizeof(nonce_bytes), nonce_digest);
+    ac_sha256(input.nonce, sizeof(input.nonce), nonce_digest);
     ac_sha256_to_hex(nonce_digest, result->nonce_sha256);
 
     if (!ac_attestation_image_path(&path) ||
@@ -204,7 +259,7 @@ bool ac_collector_attest(
             path,
             &file_data,
             &file_size,
-            file_digest) ||
+            input.file_sha256) ||
         ac_pe_parse(file_data, file_size, &image) != AC_PE_OK) {
         goto cleanup;
     }
@@ -226,12 +281,12 @@ bool ac_collector_attest(
     ac_sha256_init(&observed_hash);
     ac_sha256_update(
         &expected_hash,
-        AC_ATTESTATION_DOMAIN,
-        sizeof(AC_ATTESTATION_DOMAIN) - 1u);
+        AC_ATTESTATION_IMAGE_DOMAIN,
+        sizeof(AC_ATTESTATION_IMAGE_DOMAIN) - 1u);
     ac_sha256_update(
         &observed_hash,
-        AC_ATTESTATION_DOMAIN,
-        sizeof(AC_ATTESTATION_DOMAIN) - 1u);
+        AC_ATTESTATION_IMAGE_DOMAIN,
+        sizeof(AC_ATTESTATION_IMAGE_DOMAIN) - 1u);
     result->mapped_matches_disk = true;
 
     for (section_index = 0;
@@ -339,8 +394,8 @@ bool ac_collector_attest(
         goto cleanup;
     }
     ac_sha256_final(&expected_hash, expected_digest);
-    ac_sha256_final(&observed_hash, observed_digest);
-    ac_sha256_to_hex(file_digest, result->file_sha256);
+    ac_sha256_final(&observed_hash, input.observed_mapped_sha256);
+    ac_sha256_to_hex(input.file_sha256, result->file_sha256);
     (void)strcpy_s(
         result->server_session_id,
         sizeof(result->server_session_id),
@@ -354,35 +409,25 @@ bool ac_collector_attest(
         sizeof(result->collector_build_id),
         result->file_sha256);
     ac_sha256_to_hex(expected_digest, result->expected_mapped_sha256);
-    ac_sha256_to_hex(observed_digest, result->observed_mapped_sha256);
+    ac_sha256_to_hex(
+        input.observed_mapped_sha256,
+        result->observed_mapped_sha256);
 
-    ac_sha256_init(&response_hash);
-    ac_sha256_update(
-        &response_hash,
-        AC_ATTESTATION_DOMAIN,
-        sizeof(AC_ATTESTATION_DOMAIN) - 1u);
-    ac_sha256_update(&response_hash, challenge_bytes, sizeof(challenge_bytes));
-    ac_sha256_update(&response_hash, nonce_bytes, sizeof(nonce_bytes));
-    ac_sha256_update(&response_hash, session_bytes, sizeof(session_bytes));
-    {
-        const uint8_t version_length_byte = (uint8_t)version_length;
-        ac_sha256_update(
-            &response_hash,
-            &version_length_byte,
-            sizeof(version_length_byte));
+    input.collector_version = AC_AGENT_VERSION;
+    memcpy(
+        input.collector_build_id,
+        input.file_sha256,
+        sizeof(input.collector_build_id));
+    if (!ac_attestation_response(&input, response_digest)) {
+        SetLastError(ERROR_INVALID_DATA);
+        goto cleanup;
     }
-    ac_sha256_update(&response_hash, AC_AGENT_VERSION, version_length);
-    ac_sha256_update(&response_hash, file_digest, sizeof(file_digest));
-    ac_sha256_update(&response_hash, file_digest, sizeof(file_digest));
-    ac_sha256_update(&response_hash, observed_digest, sizeof(observed_digest));
-    ac_sha256_final(&response_hash, response_digest);
     ac_sha256_to_hex(response_digest, result->response_sha256);
     result->complete = true;
     success = true;
 
 cleanup:
-    SecureZeroMemory(nonce_bytes, sizeof(nonce_bytes));
-    SecureZeroMemory(session_bytes, sizeof(session_bytes));
+    SecureZeroMemory(&input, sizeof(input));
     SecureZeroMemory(nonce_canonical, sizeof(nonce_canonical));
     free(path);
     free(file_data);
@@ -396,9 +441,32 @@ void ac_log_collector_attestation(
     const AcCollectorAttestation *result)
 {
     char details[1536];
+    /* A field that the manifest format does not have stays null. */
+    char manifest_sequence[24] = "null";
+    char manifest_build_id[AC_SHA256_HEX_SIZE + 2u] = "null";
+    char manifest_sha256[AC_SHA256_HEX_SIZE + 2u] = "null";
 
     if (logger == NULL || result == NULL) {
         return;
+    }
+    if (result->manifest_format == AC_ATTESTED_MANIFEST_V2) {
+        (void)snprintf(
+            manifest_sequence,
+            sizeof(manifest_sequence),
+            "%" PRIu64,
+            result->manifest_sequence);
+        (void)snprintf(
+            manifest_build_id,
+            sizeof(manifest_build_id),
+            "\"%s\"",
+            result->manifest_build_id);
+    }
+    if (result->manifest_format != AC_ATTESTED_MANIFEST_NONE) {
+        (void)snprintf(
+            manifest_sha256,
+            sizeof(manifest_sha256),
+            "\"%s\"",
+            result->manifest_sha256);
     }
     (void)snprintf(
         details,
@@ -409,7 +477,10 @@ void ac_log_collector_attestation(
         "\"nonce_sha256\":\"%s\",\"file_sha256\":\"%s\","
         "\"expected_mapped_sha256\":\"%s\","
         "\"observed_mapped_sha256\":\"%s\","
-        "\"response_sha256\":\"%s\",\"executable_sections\":%zu,"
+        "\"response_sha256\":\"%s\",\"response_version\":%u,"
+        "\"manifest_format\":\"%s\",\"manifest_sequence\":%s,"
+        "\"manifest_build_id\":%s,\"manifest_sha256\":%s,"
+        "\"executable_sections\":%zu,"
         "\"executable_bytes\":%" PRIu64 ",\"mapped_matches_disk\":%s,"
         "\"complete\":%s,\"algorithm\":\"sha256\","
         "\"normalization\":\"pe_relocations_iat_unbacked_masked_v1\"}",
@@ -423,6 +494,11 @@ void ac_log_collector_attestation(
         result->expected_mapped_sha256,
         result->observed_mapped_sha256,
         result->response_sha256,
+        AC_ATTESTATION_RESPONSE_VERSION,
+        ac_attested_manifest_format_name(result->manifest_format),
+        manifest_sequence,
+        manifest_build_id,
+        manifest_sha256,
         result->executable_sections,
         result->executable_bytes,
         result->mapped_matches_disk ? "true" : "false",
