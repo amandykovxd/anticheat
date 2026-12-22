@@ -385,7 +385,7 @@ binary (re-check step 3), `2` a malformed ticket.
       `--require-kernel` are for teams that sign their own driver.
 - [ ] **One registration per release.** Each `--trusted-collector` ID maps to
       exactly one build. When you update the collector, register the new one
-      under a new ID (for example `mygame-win64-0.6.0`) and switch your backend
+      under a new ID (for example `mygame-win64-0.7.0`) and switch your backend
       to it once your players have the update.
 - [ ] **Verify what you ship.** Check the cosign signature in your build
       pipeline and pin the release you bundle.

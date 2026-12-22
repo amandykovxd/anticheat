@@ -5,7 +5,7 @@
 | Version | Security fixes |
 | --- | --- |
 | `main` | Yes |
-| Latest release (0.6.x) | Yes, in the next release |
+| Latest release (0.7.x) | Yes, in the next release |
 | Older releases | No; upgrade to the latest release |
 
 The project is pre-1.0. Fixes are made on `main` and published in the next

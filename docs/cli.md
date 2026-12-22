@@ -109,7 +109,7 @@ with it; a conflicting invocation exits with code `2`.
 The output is a stable, line-oriented contract:
 
 ```text
-collector_version=0.6.0
+collector_version=0.7.0
 event_schema_version=5
 driver_protocol_version=4
 ```
