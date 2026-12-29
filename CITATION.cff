@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "anticheat: hybrid Ring 0/3 process-integrity telemetry for Windows"
+authors:
+  - given-names: Magzhan
+    family-names: Amandykov
+    alias: amandykovxd
+    orcid: "https://orcid.org/0009-0000-2497-1993"
+repository-code: "https://github.com/amandykovxd/anticheat"
+url: "https://github.com/amandykovxd/anticheat"
+abstract: >-
+  Windows process-integrity telemetry: a WDM kernel driver with process,
+  thread, image-load and handle callbacks, a user-mode memory scanner, a
+  versioned IOCTL ABI, a hash-chained JSONL log and a TLS shipper to a
+  receiver with attestation.
+keywords:
+  - anti-cheat
+  - game security
+  - windows kernel
+  - wdm driver
+  - process integrity
+  - tamper-evident logging
+  - telemetry
+license: MIT
+version: "0.7.0"
+date-released: "2026-12-22"
